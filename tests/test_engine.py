@@ -713,17 +713,19 @@ class ReminderStripTests(ReminderCase):
         self.assertEqual(len(self.use(0.5)), 1)
 
     def test_what_the_front_ends_are_told(self):
+        with self.store.transaction():
+            self.store.settings["vary_words"] = False
         rid = self.reminder(30, "Drink some water", dim=True)
         self.use(10)
         snap = self.fx.published
         self.assertEqual((snap["next"]["kind"], snap["next"]["at"]), ("reminder", self.now + 20 * 60))
-        self.assertEqual((snap["alarms"][0]["left"], snap["alarms"][0]["icon"]), (20 * 60, "droplet"))
+        self.assertEqual((snap["alarms"][0]["left"], snap["alarms"][0]["icon"]), (20 * 60, "bottle"))
         self.assertEqual(snap["screen"]["since_break"], 10 * 60)
         self.engine.test(rid)
         strip = self.fx.published["nudge"]
         self.assertEqual((strip["minutes"], strip["seconds"], strip["snooze_minutes"]), (10, 30, 1))
         self.assertEqual((strip["dim"], strip["dim_level"]), (True, 0.4))
-        self.assertEqual(strip["items"], [{"id": rid, "label": "Drink some water", "icon": "droplet"}])
+        self.assertEqual(strip["items"], [{"id": rid, "label": "Drink some water", "icon": "bottle"}])
 
     def test_paused_reminders_have_no_next_time(self):
         self.reminder()

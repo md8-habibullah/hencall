@@ -9,6 +9,9 @@
 - `hencall care`: a ready-made set for lips, skin, bedtime and long sittings.
 - At least 10 minutes between two different reminder strips (`calm_minutes`).
 - Reminder counts are saved to disk now and then, so a reboot does not lose them.
+- Clearer icons for each kind of reminder. With several reminders the buttons stack beside the list, so the card stays compact.
+- The ready-made reminders are worded differently each time (`vary_words`).
+- Fixed: `hencall test` on a long-sitting reminder no longer brings it back later, before its real time.
 
 ## 0.1.0
 

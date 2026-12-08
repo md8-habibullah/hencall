@@ -118,7 +118,7 @@ local function previewMix()
     if #items == 0 then
       items = {
         { id = -1, label = "Look away from the screen", icon = "eye" },
-        { id = -2, label = "Drink some water", icon = "droplet" },
+        { id = -2, label = "Drink some water", icon = "bottle" },
       }
     end
     return key, "nudge", {

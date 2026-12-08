@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hencall import effects, paths
+from hencall import effects, paths, phrases
 from hencall.care import care_set
 from hencall.model import Alarm, describe, reminder_icon
 from hencall.reminders import NEVER, ScreenTime, next_mark
@@ -205,7 +205,7 @@ class ClockNoteTests(CareCase):
         self.assertIsNone(self.engine.ring)
         self.assertEqual([a.label for a in self.engine.nudge.group], ["Bedtime"])
         self.assertEqual(self.fx.count("wake_screen"), 0)
-        self.assertEqual(self.fx.published["nudge"]["items"][0]["icon"], "moon")
+        self.assertEqual(self.fx.published["nudge"]["items"][0]["icon"], "moon-stars")
 
     def test_done_ends_it_until_tomorrow(self):
         self.note()
@@ -321,6 +321,90 @@ class WholeDayTests(CareCase):
         self.assertLessEqual(said.count(LIPS), 8)
 
 
+class FreshWordsTests(CareCase):
+    def shown(self, rid):
+        self.engine.test(rid)
+        return self.fx.published["nudge"]["items"][0]["label"]
+
+    def test_it_says_it_differently_each_time(self):
+        lips = self.gentle(120, LIPS)
+        said = [self.shown(lips) for _ in range(len(phrases.SENTENCES["lips"]))]
+        self.assertEqual(sorted(said), sorted(phrases.SENTENCES["lips"]))  # each one once
+
+    def test_never_the_same_twice_in_a_row(self):
+        for name, pool in phrases.SENTENCES.items():
+            said = [phrases.say(name, turn, 180) for turn in range(len(pool) * 5)]
+            self.assertTrue(all(a != b for a, b in zip(said, said[1:])), name)
+
+    def test_your_own_words_are_left_alone(self):
+        rid = self.gentle(120, "Eye drops, left eye")
+        self.assertEqual([self.shown(rid), self.shown(rid)], ["Eye drops, left eye"] * 2)
+
+    def test_it_can_be_switched_off(self):
+        self.setting(vary_words=False)
+        lips = self.gentle(120, LIPS)
+        self.assertEqual([self.shown(lips), self.shown(lips)], [LIPS, LIPS])
+
+    def test_the_list_keeps_the_name(self):
+        lips = self.gentle(120, LIPS)
+        self.shown(lips)
+        self.shown(lips)
+        self.assertEqual(self.fx.published["alarms"][0]["label"], LIPS)
+
+    def test_a_sitting_one_says_how_long(self):
+        rest = self.sitting(180, REST3)
+        self.assertIn("3 hours", self.shown(rest))
+        self.engine.screen.session = 7 * 3600 + 60
+        self.assertIn("7 hours", self.shown(rest))
+
+    def test_a_restart_carries_on_where_it_was(self):
+        lips = self.gentle(120, LIPS)
+        first = self.shown(lips)
+        again = type(self.engine)(self.store, self.fx, clock=lambda: self.now)
+        self.assertEqual(again.said, {"lips": 1})
+        again.test(lips)
+        self.assertNotEqual(self.fx.published["nudge"]["items"][0]["label"], first)
+
+    def test_every_ready_made_reminder_has_sentences_that_fit_one_line(self):
+        for label in [item["label"] for item in care_set()] + ["Drink some water", "Look away from the screen",
+                                                              "Stand up and walk around"]:
+            self.assertIn(phrases.set_of(label), phrases.SENTENCES, label)
+        for name, pool in phrases.SENTENCES.items():
+            self.assertGreaterEqual(len(pool), 8, name)
+            self.assertEqual(len(set(pool)), len(pool), name)
+            for text in pool:
+                self.assertLessEqual(len(text.replace("{time}", "10 hours")), 46, text)
+
+
+class EarlyTestTests(CareCase):
+    """`hencall test` may show a sitting reminder long before its time: that must not make it come true."""
+
+    def check(self, answer):
+        four = self.sitting(240, "Four hours now. Stretch and drink some water.")
+        self.engine.test(four)
+        answer()
+        self.assertNotIn(four, self.engine.screen.retry)
+
+    def test_unanswered(self):
+        def wait_it_out():
+            self.now += 31
+            self.engine.tick()
+            self.assertIsNone(self.fx.published["nudge"])
+
+        self.check(wait_it_out)
+
+    def test_snoozed(self):
+        self.check(lambda: self.engine.snooze(5))
+
+    def test_a_real_one_still_comes_back(self):
+        three = self.sitting(180, REST3)
+        self.engine.screen.sync(self.engine.reminders())
+        self.engine.screen.session = 3 * 3600 + 5
+        self.engine.test(three)
+        self.engine.snooze(5)
+        self.assertEqual(self.engine.screen.retry, {three: 300.0})
+
+
 class ModelTests(unittest.TestCase):
     def make(self, **kw):
         a = Alarm(id=1, time="23:00", **kw)
@@ -336,10 +420,14 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(describe(self.make(repeat="daily", gentle=True)), "Every day, gentle")
 
     def test_icons(self):
-        icons = [reminder_icon(Alarm(id=1, time="00:00", label=item["label"], sitting=item.get("sitting", False)))
-                 for item in care_set()]
-        self.assertEqual(icons, ["sparkles", "sparkles", "coffee", "coffee", "coffee", "moon"])
-        self.assertEqual(reminder_icon(Alarm(id=1, time="00:00", label="Boil the eggs")), "bell")
+        def of(label, sitting=False):
+            return reminder_icon(Alarm(id=1, time="00:00", label=label, sitting=sitting))
+
+        self.assertEqual([of(item["label"], item.get("sitting", False)) for item in care_set()],
+                         ["droplet-heart", "hand-sanitizer", "coffee", "shoe", "soup", "moon-stars"])
+        self.assertEqual([of("Look away from the screen"), of("Drink some water"), of("Stand up and walk around")],
+                         ["eye", "bottle", "shoe"])
+        self.assertEqual(of("Boil the eggs"), "bell")
 
     def test_what_does_not_make_sense_is_refused(self):
         for bad in ({"repeat": "daily", "sitting": True},

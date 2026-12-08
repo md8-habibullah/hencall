@@ -12,10 +12,10 @@ fake clock and a fake effects object.
 from __future__ import annotations
 
 import time as _time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Callable, Protocol
 
-from . import fmt
+from . import fmt, phrases
 from .model import Alarm, describe, reminder_icon
 from .reminders import NEVER, ScreenTime, Timing, in_order, in_window
 from .schedule import cursor, next_fire
@@ -78,6 +78,7 @@ class Nudge:
     dim: bool  # ...with a light dim that does not block the desktop
     sound: bool
     minutes: int  # minutes at the screen since your last break
+    words: dict[int, str] = field(default_factory=dict)  # reminder id -> the sentence it is shown with
 
 
 class Engine:
@@ -91,7 +92,10 @@ class Engine:
         self.snoozed: dict[int, tuple[float, Alarm]] = {}  # alarm id -> (rings again at, snapshot)
         self.auto_snoozes: dict[int, int] = {}  # alarm id -> unanswered rings in a row
         self.screen = ScreenTime()
-        self.screen.load(fx.load_screen_time())
+        saved = fx.load_screen_time()
+        self.screen.load(saved)
+        said = saved.get("said")  # sentence set -> how many have been used
+        self.said = {str(k): v for k, v in said.items() if isinstance(v, int)} if isinstance(said, dict) else {}
         self._published = 0.0
         self.held = False  # a reminder is due but waits: a window is full screen
         self._full = False  # what we saw when we last looked
@@ -404,6 +408,11 @@ class Engine:
     def _reminder_wait(self, minutes: int | None = None) -> int:
         return (minutes or int(self.settings["reminder_snooze_minutes"])) * 60
 
+    def _may_return(self, group: list[Alarm]) -> list[Alarm]:
+        """A sitting reminder comes back only if you have sat that long: a test can show one early, and the
+        repeat would then claim hours you have not spent."""
+        return [a for a in group if not a.sitting or self.screen.session >= a.every_minutes * 60]
+
     def _unanswered(self) -> None:
         """The countdown ran out and nothing was pressed: ask again a little later, a few times, then let go."""
         n = self.nudge
@@ -411,7 +420,7 @@ class Engine:
         on = {a.id for a in self.reminders()}
         group = [a for a in n.group if a.id in on or (a.repeat != "every" and self.store.get(a.id))]
         # Without the strip there is no Done to press, so asking again could not be stopped.
-        again = n.popup and self.screen.ask_again(group, self._policy)
+        again = n.popup and self.screen.ask_again(self._may_return(group), self._policy)
         self._end_nudge("no answer, asking again" if again else "no answer")
 
     def _nudge(self, group: list[Alarm], now: float, cause: str) -> None:
@@ -428,8 +437,12 @@ class Engine:
         sound = bool(s["sound_enabled"] and any(a.sound for a in group))
         notify = bool(s["notifications_enabled"] and (any(a.notify for a in group) or (wants_popup and not frontend)))
         seconds = int(s["reminder_seconds"])
+        words = dict(before.words) if before else {}  # what is on the strip already keeps its sentence
+        for a in group:
+            if a.id not in words:
+                words[a.id] = self._say(a)
         self.nudge = Nudge(group, before.started if before else now, now + seconds, cause, popup,
-                           popup and any(a.dim for a in group), sound, int(self.screen.session // 60))
+                           popup and any(a.dim for a in group), sound, int(self.screen.session // 60), words)
         names = ", ".join(a.title() for a in group)
         self.fx.log(f"reminder ({cause}): {names} popup={popup} sound={sound} notify={notify}")
         if sound and not (before and before.sound):
@@ -438,9 +451,19 @@ class Engine:
         if notify:
             single = len(group) == 1
             heading = "A gentle reminder" if all(a.gentle for a in group) else "Time for a break"
-            self.fx.notify(group[0].title() if single else heading,
-                           _time.strftime("%H:%M", _time.localtime(now)) if single else names,
+            self.fx.notify(words[group[0].id] if single else heading,
+                           _time.strftime("%H:%M", _time.localtime(now)) if single else
+                           ", ".join(words[a.id] for a in group),
                            actions=False, snooze_label="", seconds=seconds)
+
+    def _say(self, a: Alarm) -> str:
+        """The words for this showing: a fresh sentence for HenCall's own reminders, else your label."""
+        name = phrases.set_of(a.label) if self.settings["vary_words"] else None
+        if name is None:
+            return a.title()
+        turn = self.said.get(name, 0)
+        self.said[name] = turn + 1
+        return phrases.say(name, turn, max(self.screen.session / 60, a.every_minutes))
 
     def _end_nudge(self, reason: str) -> None:
         if self.nudge is None:
@@ -496,7 +519,8 @@ class Engine:
             if done:
                 self._count(now)
                 self.screen.answered(self.nudge.group)  # type: ignore[union-attr]
-                self.screen.come_back_in(self.nudge.group, self._reminder_wait(minutes))  # type: ignore[union-attr]
+                back = self._may_return(self.nudge.group)  # type: ignore[union-attr]
+                self.screen.come_back_in(back, self._reminder_wait(minutes))
                 self._end_nudge("snooze")
         if done:
             self.publish()
@@ -634,7 +658,7 @@ class Engine:
             return None
         worst = max(n.group, key=lambda a: self.screen.ignored.get(a.id, 0))
         return {
-            "items": [{"id": a.id, "label": a.title(), "icon": reminder_icon(a)} for a in n.group],
+            "items": [{"id": a.id, "label": n.words[a.id], "icon": reminder_icon(a)} for a in n.group],
             "started": n.started, "deadline": n.deadline, "seconds": self.settings["reminder_seconds"],
             "popup": n.popup, "dim": n.dim, "dim_level": self.settings["reminder_dim_level"],
             "minutes": n.minutes, "snooze_minutes": self.settings["reminder_snooze_minutes"], "cause": n.cause,
@@ -642,7 +666,11 @@ class Engine:
             "repeats": self._policy(worst)[1],
         }
 
+    def memory(self) -> dict:
+        """What must outlive the service: the screen-time counts and how far through the sentences we are."""
+        return {**self.screen.dump(), "said": self.said}
+
     def publish(self) -> None:
         self._published = self.clock()
-        self.fx.save_screen_time(self.screen.dump())
+        self.fx.save_screen_time(self.memory())
         self.fx.publish(self.snapshot())

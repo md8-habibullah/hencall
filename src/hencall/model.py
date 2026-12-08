@@ -102,21 +102,27 @@ class Alarm:
         return self.repeat == "every" or self.gentle
 
 
-# The first match wins; words are matched from their start, so "boil" is not "oil".
-_ICON_WORDS = (("moon", ("sleep", "bed", "night")),
-               ("sparkles", ("lip", "skin", "moisturi", "lotion", "cream", "vaseline", "balm", "oil", "face")),
-               ("droplet", ("water", "drink", "hydrat")),
-               ("walk", ("walk", "stand", "stretch", "move")),
-               ("eye", ("eye", "look", "screen", "blink")),
-               ("coffee", ("break", "rest")))
+# Line icons from the theme's own set (Tabler). The first match wins; words are matched from their start, so
+# "boil" is not "oil".
+_ICON_WORDS = {
+    "moon-stars": ("sleep", "bed", "night"),
+    "droplet-heart": ("lip", "balm", "vaseline"),
+    "hand-sanitizer": ("skin", "moisturi", "lotion", "cream", "oil", "face", "hand"),  # a pump bottle
+    "soup": ("eat", "food", "meal", "lunch", "dinner", "breakfast"),
+    "bottle": ("water", "drink", "hydrat"),
+    "shoe": ("walk", "stand", "stretch", "move"),
+    "eye": ("eye", "look", "screen", "blink"),
+    "coffee": ("break", "rest"),
+}
 
 
 def reminder_icon(a: Alarm) -> str:
     """A fitting glyph name for the popup and the panel, guessed from the words of the label."""
-    if a.sitting:
-        return "coffee"
     text = a.label.lower()
-    return next((icon for icon, words in _ICON_WORDS if any(re.search(rf"\b{w}", text) for w in words)), "bell")
+    # a long sitting is about stopping: "drink some water" in it matters less than "stretch" or "eat"
+    order = ("soup", "shoe") if a.sitting else tuple(_ICON_WORDS)
+    found = next((icon for icon in order if any(re.search(rf"\b{w}", text) for w in _ICON_WORDS[icon])), None)
+    return found or ("coffee" if a.sitting else "bell")
 
 
 def clock_seconds(text: str) -> int:

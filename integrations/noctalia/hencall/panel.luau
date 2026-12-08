@@ -868,6 +868,8 @@ local function settingsView()
       function() setSetting("reminder_dim_level", clamp(math.floor(light * 20 + 0.5) / 20 - 0.05, 0, 0.8)) end,
       function() setSetting("reminder_dim_level", clamp(math.floor(light * 20 + 0.5) / 20 + 0.05, 0, 0.8)) end),
     previewButton("strip", "Preview reminder strip"),
+    switchRow("Different words each time", "For the ready-made ones; your own text stays as you wrote it",
+      s.vary_words ~= false, function(v) setSetting("vary_words", v) end),
     stepper("Quiet between two", "Least time from one strip to the next", calm == 0 and "off" or (calm .. " min"),
       function() setSetting("calm_minutes", clamp(calm - 5, 0, 60)) end,
       function() setSetting("calm_minutes", clamp(calm + 5, 0, 60)) end),

@@ -3,10 +3,11 @@
 --
 -- The surface is only as big as the pill, so the rest of the screen stays yours. It closes itself
 -- when the countdown ends (the daemon then asks again a little later, a few times). Any number of
--- reminders go on the one pill, one line each.
+-- reminders go on the one card, one line each; with more than one, the buttons stack beside the list.
 
 local HENCALL = (noctalia.getenv("HOME") or "") .. "/.local/bin/hencall"
 local MONO = "JetBrainsMono Nerd Font"
+local TALL = 72 -- the tallest Done gets beside a long list
 
 noctalia.setUpdateInterval(200)
 
@@ -77,7 +78,7 @@ local function render()
   for _, item in ipairs(nudge.items or {}) do
     table.insert(lines, ui.row({ key = "r-" .. tostring(item.id), gap = 10, align = "center" }, {
       ui.glyph({ name = item.icon or "bell", size = 22, color = "primary" }),
-      ui.label({ text = item.label or "", fontSize = 15, maxWidth = 260, maxLines = 2 }),
+      ui.label({ text = item.label or "", fontSize = 15, maxWidth = 380, maxLines = 2 }),
     }))
   end
 
@@ -94,15 +95,46 @@ local function render()
     ui.label({ text = tostring(math.ceil(left)) .. " s", fontSize = 12, fontWeight = "bold", fontFamily = MONO, color = "primary" }),
   }))
 
+  -- One reminder: everything on one slim line. Several: the same buttons stacked beside the list, so the card
+  -- is never taller than what it has to say. Up to three, Done takes the height the list gives it; with more it
+  -- stops at TALL and the buttons sit in the middle, so it never turns into a slab.
+  -- (every key differs between the shapes: a reused widget would keep the other shape's props)
+  local count = #(nudge.items or {})
+  local several = count > 1
+  local capped = count > 3
+  local shape = capped and "tower" or several and "stack" or "line"
+
   local snooze = {
-    ui.label({ key = "snooze-label", text = "Snooze", fontSize = 11, color = "on_surface_variant" }),
+    ui.label({ key = shape .. "-word", text = "Snooze", fontSize = 11, color = "on_surface_variant" }),
   }
   for _, m in ipairs(snoozeChoices(math.max(1, math.floor(nudge.snooze_minutes or 1)))) do
     table.insert(snooze, ui.button({
-      key = "snooze-" .. tostring(m), text = m .. "m", variant = "outline", controlSize = "sm",
+      key = shape .. "-" .. tostring(m), text = m .. "m", variant = "outline", controlSize = "sm",
       tooltip = "Snooze " .. m .. " min", onClick = function() answer(nudge, "snooze", m) end,
     }))
   end
+  local done = ui.button({
+    key = shape .. "-done", text = "Done", glyph = "check", variant = "primary",
+    flexGrow = several and 1 or nil, onClick = function() answer(nudge, "stop") end,
+  })
+  local snoozeRow = ui.row({ key = shape .. "-snooze", gap = 6, align = "center" }, snooze)
+
+  local actions
+  if capped then
+    local holder = ui.column({ key = "holder", height = TALL, align = "stretch" }, { done })
+    actions = { ui.column({ key = "tower-rail", gap = 6, align = "stretch", justify = "center" }, { holder, snoozeRow }) }
+  elseif several then
+    actions = { ui.column({ key = "stack-rail", gap = 6, align = "stretch" }, { done, snoozeRow }) }
+  else
+    actions = { snoozeRow, done }
+  end
+  local content = { ui.column({ key = "text", gap = several and 7 or 5, minWidth = 230 }, lines) }
+  for _, widget in ipairs(actions) do
+    table.insert(content, widget)
+  end
+  local body = ui.row({
+    key = shape, gap = several and 20 or 16, align = several and "stretch" or "center", paddingH = 16, paddingV = 11,
+  }, content)
 
   -- the outer column is see-through: it only keeps a little air between the bar and the card
   layer.render(ui.column({ padding = 10 }, {
@@ -113,14 +145,7 @@ local function render()
       fill = bodyFill(data.settings), border = "on_surface/0.24", borderWidth = 1,
     }, {
       ui.column({ key = "edge", height = 1, align = "stretch", fill = "on_surface/0.16" }, {}),
-      ui.row({ key = "main", gap = 16, align = "center", paddingH = 16, paddingV = 11 }, {
-        ui.column({ key = "text", gap = 5, minWidth = 230 }, lines),
-        ui.row({ key = "snooze", gap = 6, align = "center" }, snooze),
-        ui.button({
-          key = "done", text = "Done", glyph = "check", variant = "primary",
-          onClick = function() answer(nudge, "stop") end,
-        }),
-      }),
+      body,
       ui.progress({ progress = math.min(1, left / total), fill = "primary", track = "on_surface/0.08", height = 3, radius = 0 }),
     }),
   }))

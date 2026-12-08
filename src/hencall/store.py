@@ -30,6 +30,7 @@ DEFAULT_SETTINGS: dict = {
     "reminder_seconds": 30,  # how long the reminder strip counts down before it closes itself
     "reminder_snooze_minutes": 1,  # "snooze" on the strip: back after this much more screen time
     "reminder_repeats": 5,  # a strip nobody answers comes back (after the same wait) this many times; 0 = never
+    "vary_words": True,  # HenCall's own reminders are worded differently each time
     "calm_minutes": 10,  # at least this long between two different strips (never longer than a reminder's own gap)
     "gentle_wait_minutes": 30,  # a gentle reminder that is due waits this long to join another strip
     "gentle_repeats": 1,  # a gentle strip nobody answers comes back this many times...

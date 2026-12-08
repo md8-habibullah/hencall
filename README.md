@@ -28,11 +28,12 @@ count only the time you are actually using the PC, and never block your screen.
   minute later, five times at most. Bind two keys to answer it from the keyboard (see below).
 - **Gentle care reminders.** `hencall care` adds lips, skin, bedtime and "you have been sitting too long".
   They wait for another reminder to join, so they add no extra interruptions.
+- **Fresh words.** The ready-made reminders say it a little differently each time. Your own text is never changed.
 - **Never one right after another.** Two different reminder strips are at least 10 minutes apart.
 - **Polite around films and calls.** A reminder that falls due while a window is full screen waits for it to
   end, up to 30 minutes.
 - **Many at once.** Alarms due together share one screen, each with its own **Snooze** and **Stop**;
-  reminders due together share one strip.
+  reminders due together share one strip: a list, with **Done** and **Snooze** stacked beside it.
 - **Per-alarm switches.** Sound, notification, popup and screen dim can each be on or off, alarm by alarm.
 - **A quiet countdown.** In the last minute before any alarm, snooze, timer or reminder, the bar button shows
   the seconds left (59, 58 ... 0), so the popup never comes as a surprise.
@@ -279,12 +280,16 @@ A reminder is not an alarm. It has no time of day: it counts **how long you have
 
 The hours are a starting point, not medical advice. Edit or switch off any of them.
 
+These and the three basics ("Look away from the screen", "Drink some water", "Stand up and walk around") come
+with 8 to 12 sentences each, used in a shuffled order before any repeats ([`phrases.py`](src/hencall/phrases.py)).
+Change a label and your own words are shown instead. `hencall settings vary_words off` stops the rewording.
+
 The gap is anything from 1 minute to 24 hours (`30m`, `1h`, `90m`, `1h30m`; a bare `45` means minutes).
 `--until` with a start time limits the hours, and `--weekdays`, `--weekends` or `--days mon,wed` the days; the
 count runs only inside them.
 
 <p align="center">
-  <img src="docs/img/reminder-strip.png" alt="The reminder strip with three reminders and a countdown" width="520">
+  <img src="docs/img/reminder-strip.png" alt="Three reminders listed on one strip, with Done and Snooze stacked beside the list" width="520">
 </p>
 
 In the panel: the **Reminders** tab, where each one has a bar that fills as you work. **New reminder** offers
@@ -331,6 +336,7 @@ locked screen (the lock always wins), but the sound still plays and the monitor 
 | `reminder_seconds` | 30 | The countdown on the reminder strip (5 to 300). |
 | `reminder_snooze_minutes` | 1 | Snooze on the strip, and the wait before asking again: screen time (1 to 60). |
 | `reminder_repeats` | 5 | How many times an unanswered reminder comes back (0 to 20; 0 = never). |
+| `vary_words` | true | The ready-made reminders are worded differently each time. |
 | `calm_minutes` | 10 | Least time between two different reminder strips (0 to 60). |
 | `gentle_wait_minutes` | 30 | A due gentle reminder waits this long to join another strip (0 to 240). |
 | `gentle_repeats` | 1 | How many times an unanswered gentle reminder comes back (0 to 20). |

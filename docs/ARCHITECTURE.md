@@ -30,6 +30,7 @@ Three rules shape the design:
 | `schedule.py` | `next_fire(alarm, after)`: the next ring of an alarm. Pure. |
 | `reminders.py` | `ScreenTime`: the scheduler for the strip: screen time, breaks, grouping, the calm gap. Pure. |
 | `care.py` | The ready-made set behind `hencall care`. |
+| `phrases.py` | Other ways to say the ready-made reminders, and which comes next. Pure. |
 | `store.py` | JSON files, written atomically under a file lock; settings and their limits. |
 | `engine.py` | What is due, the alarm screen (any number of alarms), the reminder strip, snooze, timeout, missed. Pure but for `effects`. |
 | `effects.py` | Sound (a player loop), notifications (`notify-send`), screen wake, publishing state, presence (`away_since`, `screen_locked`, `screens_off`) and `fullscreen_window` (the focused window's mode, from `hyprctl -j activewindow`). |

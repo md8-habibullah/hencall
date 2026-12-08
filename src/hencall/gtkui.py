@@ -37,6 +37,8 @@ TICK_MS = 200
 LINGER = 1.0  # quit once there has been nothing to show for this long
 SCROLL_AFTER = 6  # more alarms than this scroll inside the card
 
+TALL = 72  # the tallest Done gets beside a long list
+
 CSS = Template("""
 window.hen { background: none; }
 window.hen.ringdim { background-color: rgba(0, 0, 0, $ring_dim); }
@@ -284,18 +286,31 @@ class Ui:
         for item in nudge["items"]:
             dot = box(classes=("dot",))
             dot.set_valign(Gtk.Align.CENTER)
-            lines.append(box(dot, label(item["label"], "item", left=True, wrap=34), spacing=10))
+            lines.append(box(dot, label(item["label"], "item", left=True, wrap=46), spacing=10))
         note = popups.strip_note(nudge)
         seconds = label("", "secs")
         lines.append(box(label(note if note == "closes in" else note + " ·", "hint"), seconds, spacing=8))
+        several = len(nudge["items"]) > 1  # then the buttons stack beside the list
         snooze = box(label("Snooze", "hint"), spacing=6)
         for minutes in popups.snooze_choices(nudge.get("snooze_minutes", 1)):
             snooze.append(button(f"{minutes}m", lambda m=minutes: self.send("snooze", minutes=m, id=first)))
         done = button("Done", lambda: self.send("stop", id=first), "primary")
         bar = Gtk.ProgressBar()
         self.countdowns.append(("strip", bar, seconds))
+        if several:
+            rail = box(done, snooze, vertical=True, spacing=6)
+            if len(nudge["items"]) > 3:  # a long list: Done stops growing and the buttons sit in the middle
+                done.set_size_request(-1, TALL)
+                rail.set_valign(Gtk.Align.CENTER)
+            else:
+                done.set_valign(Gtk.Align.FILL)
+                done.set_vexpand(True)
+            actions = [rail]
+        else:
+            actions = [snooze, done]
         window = layer_window(monitor, "hencall-nudge", (LayerShell.Edge.TOP,), top=8)
-        window.set_child(card(box(lines, snooze, done, spacing=16, classes=("striprow",)), bar, kind="strip"))
+        window.set_child(card(box(lines, *actions, spacing=20 if several else 16, classes=("striprow",)), bar,
+                              kind="strip"))
         return window
 
 
