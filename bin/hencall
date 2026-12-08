@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""Launcher: run HenCall straight from a checkout or an installed copy.
+
+Looks for the `hencall` package next to this file (../src or ../lib), so the
+same script works from the repository and from ~/.local/share/hencall.
+"""
+
+import os
+import sys
+
+here = os.path.dirname(os.path.realpath(__file__))
+for candidate in (os.path.join(here, "..", "src"), os.path.join(here, "..", "lib")):
+    if os.path.isdir(os.path.join(candidate, "hencall")):
+        sys.path.insert(0, os.path.normpath(candidate))
+        break
+
+from hencall.cli import main  # noqa: E402
+
+sys.exit(main())

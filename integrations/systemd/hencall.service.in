@@ -1,0 +1,15 @@
+[Unit]
+Description=HenCall alarm clock service
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=@BIN@ daemon
+Restart=on-failure
+RestartSec=2
+# A few MiB of Python, plus the built-in popup while it is on screen; the cap only guards against a runaway.
+MemoryMax=400M
+
+[Install]
+WantedBy=graphical-session.target

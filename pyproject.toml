@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hencall"
+version = "0.1.0"
+description = "Alarm clock and break reminder for the Linux desktop: alarms, timers and screen-time reminders."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "MD. Habibullah Sharif" }]
+requires-python = ">=3.10"
+dependencies = []
+keywords = ["alarm", "reminder", "timer", "linux", "hyprland", "wayland", "noctalia", "systemd"]
+classifiers = [
+    "Operating System :: POSIX :: Linux",
+    "Environment :: Console",
+    "Programming Language :: Python :: 3",
+    "Topic :: Utilities",
+]
+
+[project.urls]
+Repository = "https://github.com/md8-habibullah/hencall"
+Issues = "https://github.com/md8-habibullah/hencall/issues"
+
+[project.scripts]
+hencall = "hencall.cli:main"
+alarm = "hencall.cli:alarm_main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+hencall = ["data/*.wav"]

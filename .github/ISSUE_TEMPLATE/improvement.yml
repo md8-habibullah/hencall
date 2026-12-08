@@ -1,0 +1,15 @@
+name: Idea or request
+description: Something you would like HenCall to do
+labels: [improvement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      description: The situation matters more than the feature you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea

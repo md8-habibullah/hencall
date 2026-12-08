@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Short form: `alarm 25m Tea` is `hencall add 25m Tea`. Real subcommands work too."""
+
+import os
+import sys
+
+here = os.path.dirname(os.path.realpath(__file__))
+for candidate in (os.path.join(here, "..", "src"), os.path.join(here, "..", "lib")):
+    if os.path.isdir(os.path.join(candidate, "hencall")):
+        sys.path.insert(0, os.path.normpath(candidate))
+        break
+
+from hencall.cli import alarm_main  # noqa: E402
+
+sys.exit(alarm_main())

@@ -1,0 +1,35 @@
+name: Something does not work
+description: A bug, a crash, or something that behaves differently from the README
+labels: [problem]
+body:
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to see it
+      placeholder: "1. alarm 1m Test\n2. ..."
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `hencall doctor`
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Output of `journalctl --user -u hencall -n 40`
+      description: It can contain the labels of your alarms. Remove anything private.
+      render: text
+  - type: input
+    id: system
+    attributes:
+      label: Distribution, desktop or compositor, and Noctalia version if you use it
+      placeholder: "Arch, Hyprland 0.57, no Noctalia"
+    validations:
+      required: true

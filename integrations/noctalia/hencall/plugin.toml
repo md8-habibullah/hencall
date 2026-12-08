@@ -1,0 +1,70 @@
+# HenCall front end for Noctalia: bar button, management panel and the ringing popup.
+# The alarms themselves live in the `hencall` background service; this plugin only shows
+# its state (read from $XDG_RUNTIME_DIR/hencall/state.json) and sends it commands.
+
+id           = "local/hencall"
+name         = "HenCall"
+version      = "0.1.0"
+plugin_api   = 43
+author       = "local"
+license      = "MIT"
+icon         = "alarm"
+description  = "Alarms and break reminders: bar button, panel, an alarm screen and a reminder strip that does not block."
+dependencies = ["hencall"]
+
+# Mirrors the service's state to the other entries, keeps a heartbeat so the service knows a
+# popup can be drawn, and shows or hides the popup layer.
+[[service]]
+id    = "service"
+entry = "service.luau"
+
+# The bar button: opens the panel. Right-click stops a ringing alarm.
+[[widget]]
+id              = "bar"
+entry           = "bar.luau"
+hover_highlight = false
+
+# Alarms and Reminders tabs, quick timers, the editors and settings.
+[[panel]]
+id               = "panel"
+entry            = "panel.luau"
+width            = 430
+height           = 700
+placement        = "attached"
+position         = "auto"
+open_near_click  = true
+
+# The screen shown while alarms ring. Full screen (dims everything behind the card); the
+# service re-configures it to a plain centred card when dimming is off.
+[[layer]]
+id             = "popup"
+entry          = "popup.luau"
+layer          = "overlay"
+anchors        = ["top", "bottom", "left", "right"]
+exclusive_zone = -1
+keyboard       = "none"
+output         = "all"
+visible        = false
+
+# Reminders never block the desktop: a light dim that lets every click through...
+[[layer]]
+id             = "veil"
+entry          = "veil.luau"
+layer          = "overlay"
+anchors        = ["top", "bottom", "left", "right"]
+exclusive_zone = -1
+keyboard       = "none"
+click_through  = true
+output         = "all"
+visible        = false
+
+# ...and a small strip under the bar (only the card itself takes the mouse).
+[[layer]]
+id             = "nudge"
+entry          = "nudge.luau"
+layer          = "overlay"
+anchors        = ["top"]
+exclusive_zone = 0
+keyboard       = "none"
+output         = "all"
+visible        = false
