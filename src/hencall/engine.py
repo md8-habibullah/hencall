@@ -17,7 +17,7 @@ from typing import Callable, Protocol
 
 from . import fmt
 from .model import Alarm, describe, reminder_icon
-from .reminders import ScreenTime, in_window
+from .reminders import NEVER, ScreenTime, Timing, in_order, in_window
 from .schedule import cursor, next_fire
 from .store import Store
 
@@ -133,7 +133,7 @@ class Engine:
             changed = True
         if self.ring:  # a reminder's sound plays once
             self.fx.sound_tick()
-        if changed or (self.reminders() and now - self._published >= REMINDER_POLL):
+        if changed or (self.strip_items() and now - self._published >= REMINDER_POLL):
             self.publish()
 
     def next_wakeup(self) -> float:
@@ -150,16 +150,17 @@ class Engine:
                 t = min(t, nxt)
         for until, _ in self.snoozed.values():
             t = min(t, until)
-        reminders = self.reminders()
-        if reminders:
+        items = self.strip_items()
+        if items:
             t = min(t, now + REMINDER_POLL)
             if self.ring is None and self.screen.last is not None and self.screen.away_since is None:
                 if self.held and self._looked is not None:  # due already: only the full-screen window is in the way
                     t = min(t, max(now + SOUND_POLL, self._looked + HOLD_POLL))
                 else:
-                    for a in reminders:
+                    timing = self._timing()
+                    for a in items:
                         if in_window(a, now):
-                            t = min(t, max(now + SOUND_POLL, self.screen.last + self.screen.wait(a)))
+                            t = min(t, max(now + SOUND_POLL, self.screen.last + self.screen.opens_in(a, timing)))
         return max(0.0, t - now)
 
     def _collect_due(self, now: float) -> bool:
@@ -196,7 +197,9 @@ class Engine:
                 a.enabled = False  # finished: stays in the list, switched off
             snap = replace(a)
         late = now - due
-        if snap.skip_if_away and late > PRESENCE_GRACE:
+        if snap.gentle:
+            self._note(snap, due, late)
+        elif snap.skip_if_away and late > PRESENCE_GRACE:
             # It came due while the PC slept (or the service was stopped): nobody was there, so say nothing.
             self._skipped(snap, f"it was due {fmt.delta(late)} ago")
         elif late > float(self.settings["grace_minutes"]) * 60:
@@ -205,6 +208,15 @@ class Engine:
         else:
             self.fx.log(f"alarm {snap.id} '{snap.title()}' due")
             self.queue.append(Pending(snap, "alarm"))
+
+    def _note(self, a: Alarm, due: float, late: float) -> None:
+        """A gentle reminder at a clock time: never the alarm screen. It waits a while for you to be there."""
+        keep = float(self.settings["gentle_keep_minutes"]) * 60
+        if late > keep:
+            self.fx.log(f"reminder {a.id} '{a.title()}' skipped: it was due {fmt.delta(late)} ago")
+        else:
+            self.fx.log(f"reminder {a.id} '{a.title()}' due")
+            self.screen.notes[a.id] = due + keep
 
     def _skipped(self, a: Alarm, why: str) -> None:
         """Dropped on purpose and without a word: nobody was looking."""
@@ -308,29 +320,60 @@ class Engine:
     def reminders(self) -> list[Alarm]:
         return [a for a in self.store.alarms if a.repeat == "every" and a.enabled]
 
+    def strip_items(self) -> list[Alarm]:
+        """Everything that can come up on the strip: the reminders, and gentle clock times that are waiting."""
+        items = self.reminders()
+        known = {a.id for a in items}
+        for rid in sorted(self.screen.waiting_ids() - known):
+            a = self.store.get(rid)
+            if a is not None and a.gentle and a.repeat != "every":
+                items.append(a)
+            else:  # deleted or switched off meanwhile
+                self.screen.forget(rid)
+        return items
+
+    def _timing(self) -> Timing:
+        return Timing(calm=int(self.settings["calm_minutes"]) * 60,
+                      patience=int(self.settings["gentle_wait_minutes"]) * 60)
+
+    def _policy(self, a: Alarm) -> tuple[int, int]:
+        """If nobody answers: after how many seconds to ask again, and how many times."""
+        if a.gentle:
+            return int(self.settings["gentle_repeat_minutes"]) * 60, int(self.settings["gentle_repeats"])
+        return self._reminder_wait(), int(self.settings["reminder_repeats"])
+
     def _count(self, now: float) -> float | None:
         """Bring the screen-time counts up to now. Returns since when you are away (None: you are here)."""
         reminders = self.reminders()
-        if not reminders:
+        # Nothing to count and nothing in the air: forget it all, and do not look whether you are here.
+        since = self.screen.since
+        if not (reminders or self.screen.waiting_ids() or self.nudge) and \
+                (since is None or since >= self._timing().calm):
             self.screen = ScreenTime()
             return None
         away = self.fx.away_since(now)
-        self.screen.advance(now, away, reminders, int(self.settings["break_minutes"]) * 60)
+        self.screen.advance(now, away, reminders, int(self.settings["break_minutes"]) * 60,
+                            int(self.settings["long_break_minutes"]) * 60)
+        for rid, until in list(self.screen.notes.items()):
+            if now > until:
+                del self.screen.notes[rid]
+                self.fx.log(f"reminder {rid} skipped: you were not here in time")
         return away
 
     def _tick_reminders(self, now: float) -> bool:
         was_away = self.screen.away_since is not None
         away = self._count(now)
-        reminders = self.reminders()
-        changed = bool(reminders) and was_away != (self.screen.away_since is not None)
+        items = self.strip_items()
+        changed = bool(items) and was_away != (self.screen.away_since is not None)
         if self.nudge and now >= self.nudge.deadline:  # after counting, so "again in 1 min" is a full minute
             self._unanswered()
             changed = True
+            items = self.strip_items()
         held = False
-        if reminders and away is None and self.ring is None and not self.queue:
-            held = self._waits_for_full_screen(reminders, now)
+        if items and away is None and self.ring is None and not self.queue:
+            held = self._waits_for_full_screen(items, now)
             if not held:
-                group = self.screen.take_due(reminders, now)
+                group = self.screen.take_due(items, now, self._timing())
                 if group:
                     self._nudge(group, now, "reminder")
                     changed = True
@@ -345,7 +388,7 @@ class Engine:
         after `hold_fullscreen` minutes at most (someone who browses full screen all day still gets reminded).
         The screen is only looked at while something is waiting, and not more often than every HOLD_POLL."""
         limit = int(self.settings["hold_fullscreen"]) * 60
-        if not limit or not self.screen.due(reminders, now):
+        if not limit or not self.screen.due(reminders, now, self._timing()):
             self._looked = self._held_since = None  # look again as soon as something is due
             return False
         if self._looked is None or now - self._looked >= HOLD_POLL:
@@ -364,9 +407,11 @@ class Engine:
     def _unanswered(self) -> None:
         """The countdown ran out and nothing was pressed: ask again a little later, a few times, then let go."""
         n = self.nudge
+        assert n is not None
+        on = {a.id for a in self.reminders()}
+        group = [a for a in n.group if a.id in on or (a.repeat != "every" and self.store.get(a.id))]
         # Without the strip there is no Done to press, so asking again could not be stopped.
-        again = n.popup and self.screen.ask_again(  # type: ignore[union-attr]
-            n.group, self._reminder_wait(), int(self.settings["reminder_repeats"]))  # type: ignore[union-attr]
+        again = n.popup and self.screen.ask_again(group, self._policy)
         self._end_nudge("no answer, asking again" if again else "no answer")
 
     def _nudge(self, group: list[Alarm], now: float, cause: str) -> None:
@@ -376,7 +421,7 @@ class Engine:
         if before:  # something else fell due while the strip is up: add it, do not show a second one
             ids = {a.id for a in group}
             group = group + [a for a in before.group if a.id not in ids]
-        group = sorted(group, key=lambda a: (a.every_minutes, a.id))
+        group = in_order(group)
         frontend = self.fx.frontend_alive()
         wants_popup = any(a.popup for a in group)
         popup = wants_popup and frontend
@@ -392,13 +437,16 @@ class Engine:
             self.fx.sound_start(own or s["sound_file"], float(s["volume"]))
         if notify:
             single = len(group) == 1
-            self.fx.notify(group[0].title() if single else "Time for a break",
+            heading = "A gentle reminder" if all(a.gentle for a in group) else "Time for a break"
+            self.fx.notify(group[0].title() if single else heading,
                            _time.strftime("%H:%M", _time.localtime(now)) if single else names,
                            actions=False, snooze_label="", seconds=seconds)
 
     def _end_nudge(self, reason: str) -> None:
         if self.nudge is None:
             return
+        if self.nudge.cause != "test":
+            self.screen.closed()
         self.nudge = None
         self.fx.sound_stop()
         self.fx.notify_close()
@@ -462,7 +510,7 @@ class Engine:
         missing = [i for i, a in zip(ids, found) if a is None]
         if missing:
             raise ValueError(f"No alarm with id {missing[0]}.")
-        reminders = [a for a in found if a.repeat == "every"]
+        reminders = [a for a in found if a.is_reminder()]
         self._leave_ring(None, "replaced")
         self._end_nudge("replaced")
         if reminders:
@@ -487,12 +535,19 @@ class Engine:
     def cancel_snooze(self, alarm_ids) -> list[int]:
         """The user switched these alarms off, or deleted them, while they were snoozed.
         Returns the ids that really had a snooze pending."""
+        for i in alarm_ids:
+            a = self.store.get(int(i))
+            if a is None or a.repeat != "every":  # a gentle clock time that was waiting to be shown
+                self.screen.notes.pop(int(i), None)
+                self.screen.retry.pop(int(i), None)
         return [int(i) for i in alarm_ids if self.snoozed.pop(int(i), None) is not None]
 
     def reload(self) -> None:
         self.store.reload()
         self.screen.sync(self.reminders())
         ids = {a.id for a in self.store.alarms}
+        for rid in self.screen.waiting_ids() - ids:
+            self.screen.forget(rid)
         for alarm_id in [i for i in self.snoozed if i not in ids and not self.snoozed[i][1].timer]:
             del self.snoozed[alarm_id]
         self.publish()
@@ -501,18 +556,32 @@ class Engine:
     def snapshot(self) -> dict:
         now = self.clock()
         alarms = []
-        counting = bool(self.reminders())
+        counting = bool(self.strip_items())
+        timing = self._timing()
         present = counting and self.screen.away_since is None
         for a in self.store.alarms:
             d = a.to_dict()
             nxt = self.next_of(a)
             snooze = self.snoozed.get(a.id)
             if a.repeat == "every":
-                left = self.screen.wait(a) if a.enabled else a.every_minutes * 60
+                total = a.every_minutes * 60.0
+                left = total
+                passed = waiting = False
                 active = a.enabled and in_window(a, now)
-                if present and active:
-                    nxt = (self.screen.last or now) + left
-                d.update(left=left, active=active, icon=reminder_icon(a.label))
+                if a.enabled:
+                    if a.sitting:
+                        total = self.screen.marks.get(a.id, total)
+                    left = self.screen.wait(a, timing)
+                    passed = left >= NEVER
+                    if passed:
+                        total, left = a.every_minutes * 60.0, 0.0
+                    waiting = a.gentle and not a.sitting and self.screen.left(a) <= 0
+                if present and active:  # `next` is when a strip will really come for it (the bar counts down to it)
+                    opens = self.screen.opens_in(a, timing)
+                    nxt = (self.screen.last or now) + opens if opens < NEVER else None
+                d.update(left=left, total=total, passed=passed, waiting=waiting, active=active)
+            if a.is_reminder():
+                d["icon"] = reminder_icon(a)
             d["next"] = nxt
             d["snoozed_until"] = snooze[0] if snooze else None
             d["summary"] = describe(a)
@@ -534,11 +603,17 @@ class Engine:
             "nudge": self._nudge_state(),
             "screen": {"counting": counting, "present": present, "since_break": self.screen.session,
                        "idle_detection": self.fx.idle_detection(), "held": self.held},
-            "next": ({"id": nearest[1]["id"], "at": nearest[0],
-                      "kind": "reminder" if nearest[1]["repeat"] == "every" else "alarm",
-                      "title": nearest[1]["label"] or ("Reminder" if nearest[1]["repeat"] == "every" else "Alarm")}
-                     if nearest else None),
+            "next": self._next_state(nearest),
         }
+
+    @staticmethod
+    def _next_state(nearest) -> dict | None:
+        if nearest is None:
+            return None
+        at, d = nearest
+        reminder = d["repeat"] == "every" or d.get("gentle")
+        return {"id": d["id"], "at": at, "kind": "reminder" if reminder else "alarm",
+                "title": d["label"] or ("Reminder" if reminder else "Alarm")}
 
     def _ring_state(self) -> dict | None:
         r = self.ring
@@ -557,13 +632,14 @@ class Engine:
         n = self.nudge
         if n is None:
             return None
+        worst = max(n.group, key=lambda a: self.screen.ignored.get(a.id, 0))
         return {
-            "items": [{"id": a.id, "label": a.title(), "icon": reminder_icon(a.label)} for a in n.group],
+            "items": [{"id": a.id, "label": a.title(), "icon": reminder_icon(a)} for a in n.group],
             "started": n.started, "deadline": n.deadline, "seconds": self.settings["reminder_seconds"],
             "popup": n.popup, "dim": n.dim, "dim_level": self.settings["reminder_dim_level"],
             "minutes": n.minutes, "snooze_minutes": self.settings["reminder_snooze_minutes"], "cause": n.cause,
-            "again": max(self.screen.ignored.get(a.id, 0) for a in n.group),
-            "repeats": self.settings["reminder_repeats"],
+            "again": self.screen.ignored.get(worst.id, 0),
+            "repeats": self._policy(worst)[1],
         }
 
     def publish(self) -> None:

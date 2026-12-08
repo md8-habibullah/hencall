@@ -22,10 +22,13 @@ count only the time you are actually using the PC, and never block your screen.
 - **Alarms and timers.** `alarm 6:30 Wake up --weekdays` or `alarm 25m Tea`.
 - **Repeats.** Once, every day, chosen weekdays, monthly (a day, or the last day), or a list of dates.
 - **Reminders by screen time.** `alarm every 30m Look away` shows after 30 minutes of *using* the PC, not
-  every half hour on the clock. A break, sleep or a reboot starts the count over.
+  every half hour on the clock. A break or sleep starts the count over.
 - **Reminders that do not block.** A slim glass strip under the bar counts down with **Snooze** (1, 5 or 10
   minutes) and **Done**, over a light dim you can click and type through. Press nothing and it asks again a
   minute later, five times at most. Bind two keys to answer it from the keyboard (see below).
+- **Gentle care reminders.** `hencall care` adds lips, skin, bedtime and "you have been sitting too long".
+  They wait for another reminder to join, so they add no extra interruptions.
+- **Never one right after another.** Two different reminder strips are at least 10 minutes apart.
 - **Polite around films and calls.** A reminder that falls due while a window is full screen waits for it to
   end, up to 30 minutes.
 - **Many at once.** Alarms due together share one screen, each with its own **Snooze** and **Stop**;
@@ -192,6 +195,12 @@ alarm 6:30 Early --daily --no-sound --no-dim
 alarm every 30m Look away              # a reminder: after every 30 minutes of using the PC
 alarm every 1h Drink water --weekdays  # after every hour at the screen, Monday to Friday
 alarm 9:00 Stretch --every 2h --until 18:00   # the same, but only between 09:00 and 18:00
+
+alarm every 2h "Lip balm" --gentle     # joins another reminder instead of interrupting
+alarm sitting 3h "Take a rest"         # after 3 hours without a break
+alarm sitting 6h "Stop" --then 1h      # at 6 hours, then every hour
+alarm 23:00 "Skin care" --daily --gentle      # at a clock time, but on the strip, not the alarm screen
+hencall care                           # the ready-made care set
 ```
 
 `alarm` is short for `hencall add`. The other commands:
@@ -204,6 +213,7 @@ alarm 9:00 Stretch --every 2h --until 18:00   # the same, but only between 09:00
 | `hencall rm ID…` | Delete alarms. |
 | `hencall stop [ID]` | Stop every ringing alarm, or only one. With only the reminder strip up: **Done**. |
 | `hencall snooze [MIN] [--id ID]` | Snooze every ringing alarm, or only one. With only the strip up: snooze it. |
+| `hencall care [--bedtime TIME] [--remove]` | Add (or remove) the care set. `--bedtime off` leaves the night one out. |
 | `hencall test [ID…]` | Show it now, using its switches. Several IDs appear together, as when due at once. |
 | `hencall next` | Print the next alarm, one line, for status bars and scripts. |
 | `hencall settings [KEY [VALUE]]` | Show or change settings. `--reset` restores the defaults. |
@@ -219,11 +229,14 @@ A reminder is not an alarm. It has no time of day: it counts **how long you have
 
 - **Only screen time counts.** Two minutes without a key press or pointer move, a locked screen or a monitor
   that is off pause the count. A playing video that keeps the screen awake still counts: you are looking.
-- **A break starts over.** Stay away for `break_minutes` (5) and every reminder begins again, as it does after
-  sleep or a reboot. Switching on at 11:14 means the first 30-minute reminder comes at 11:44, not 11:30.
-- **One strip, not a pile.** Reminders due together, or within the next 5 minutes (never earlier than the last
+- **A break starts over.** Stay away for `break_minutes` (5) and the reminders begin again, as they do after
+  sleep. Switching on at 11:14 means the first 30-minute reminder comes at 11:44, not 11:30. Gentle ones are the
+  exception (below).
+- **One strip, not a pile.** Reminders due together, or within the next 10 minutes (never earlier than the last
   quarter of their own gap), go on one strip, however many there are. With 30 min, 1 h and 2 h reminders you see
   one strip every half hour, never three in a row.
+- **A calm gap.** After a strip closes, the next different one waits at least `calm_minutes` (10). A reminder
+  whose own gap is shorter keeps its own gap, and your Snooze always comes on time.
 - **It never blocks.** The strip sits under the bar. The dim behind it lets every click and key press through,
   so you can finish your sentence first.
 - **Snooze means a real pause.** It comes back after `reminder_snooze_minutes` (1) more at the screen, and no
@@ -240,6 +253,31 @@ A reminder is not an alarm. It has no time of day: it counts **how long you have
   many times it asked before. The minutes you spent ignoring or snoozing it do not count against you.
 - **Quiet by default.** New reminders have the strip, the dim and a notification, and no sound. Sound, if you
   switch it on, plays once.
+
+#### Gentle, sitting and timed reminders
+
+- **Gentle** (`--gentle`) is for care that a break does not do for you: lip balm, moisturizer, medicine.
+  - It does not interrupt: once due, it waits up to `gentle_wait_minutes` (30) to join another strip.
+  - A short break pauses its count instead of clearing it. Only `long_break_minutes` (240) away, such as a
+    night, starts it over.
+  - Unanswered, it asks `gentle_repeats` (1) more time, `gentle_repeat_minutes` (10) later.
+- **Sitting** (`alarm sitting 3h ...`) looks at the time since your last break and comes once at that mark,
+  or again every `--then` after it. If several are due together, only the longest is shown.
+- **A gentle clock time** (`alarm 23:00 ... --daily --gentle`) shows the strip, never the alarm screen, and
+  never wakes the monitor. If you are away it waits up to `gentle_keep_minutes` (120) for you.
+
+`hencall care` adds these, all gentle:
+
+| Reminder | When |
+| --- | --- |
+| Lips: a little balm | every 2 h at the screen |
+| Face and hands: moisturizer or oil | every 3 h at the screen |
+| Rest 10 minutes | 3 h without a break |
+| Stretch and drink water | 4 h without a break |
+| Stop and eat | 6 h without a break, then every hour |
+| Before sleep: lips, skin | 23:00 (`--bedtime 00:30`, or `off`) |
+
+The hours are a starting point, not medical advice. Edit or switch off any of them.
 
 The gap is anything from 1 minute to 24 hours (`30m`, `1h`, `90m`, `1h30m`; a bare `45` means minutes).
 `--until` with a start time limits the hours, and `--weekdays`, `--weekends` or `--days mon,wed` the days; the
@@ -293,6 +331,12 @@ locked screen (the lock always wins), but the sound still plays and the monitor 
 | `reminder_seconds` | 30 | The countdown on the reminder strip (5 to 300). |
 | `reminder_snooze_minutes` | 1 | Snooze on the strip, and the wait before asking again: screen time (1 to 60). |
 | `reminder_repeats` | 5 | How many times an unanswered reminder comes back (0 to 20; 0 = never). |
+| `calm_minutes` | 10 | Least time between two different reminder strips (0 to 60). |
+| `gentle_wait_minutes` | 30 | A due gentle reminder waits this long to join another strip (0 to 240). |
+| `gentle_repeats` | 1 | How many times an unanswered gentle reminder comes back (0 to 20). |
+| `gentle_repeat_minutes` | 10 | ...and after how much screen time (1 to 60). |
+| `gentle_keep_minutes` | 120 | A gentle clock-time reminder waits this long for you (5 to 720). |
+| `long_break_minutes` | 240 | Time away after which gentle reminders start over too (30 to 1440). |
 | `hold_fullscreen` | 30 | A reminder waits up to this many minutes for a full-screen window to end (0 to 180; 0 = never). |
 | `glass` | `clear` | How see-through the popup and the strip are: `clear`, `balanced` or `solid`. |
 | `reminder_dim_level` | 0.4 | How strong the click-through dim behind the strip is (0 to 0.8). |
@@ -332,6 +376,7 @@ there has been input lately, never which keys or where the pointer is.
 | --- | --- |
 | Alarms and settings | `~/.config/hencall/alarms.json`, `settings.json` (mode 600) |
 | Live state, reminder counts and the control socket | `$XDG_RUNTIME_DIR/hencall/` (in RAM, owner only) |
+| A copy of the reminder counts, to survive a reboot | `~/.local/state/hencall/counts.json` (mode 600) |
 | Program | `~/.local/share/hencall/` |
 | Service | `~/.config/systemd/user/hencall.service` |
 | Noctalia plugin | `~/.local/share/noctalia/plugins/hencall/` |

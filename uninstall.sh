@@ -23,7 +23,7 @@ rm -rf "${plugin_dir:?}"
 rm -f "$prefix/bin/hencall" "$prefix/bin/alarm"
 rm -rf "${prefix:?}/share/hencall"
 if [ "$purge" = 1 ]; then
-  rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/hencall"
+  rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/hencall" "${XDG_STATE_HOME:-$HOME/.local/state}/hencall"
   echo "Deleted your alarms and settings."
 else
   echo "Kept your alarms and settings in ${XDG_CONFIG_HOME:-$HOME/.config}/hencall (use --purge to delete them)."

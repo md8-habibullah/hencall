@@ -222,6 +222,7 @@ local function newForm()
     sound = not reminder and d.sound ~= false, notify = d.notify ~= false, popup = d.popup ~= false,
     dim = reminder or d.dim ~= false, -- a reminder's dim is light and blocks nothing
     skipAway = false, snooze = "",
+    gentle = false, sitting = false, thenText = "",
   }
 end
 
@@ -247,6 +248,8 @@ local function formFrom(a)
     sound = a.sound, notify = a.notify, popup = a.popup, dim = a.dim,
     skipAway = a.skip_if_away == true,
     snooze = (a.snooze_minutes or 0) > 0 and tostring(a.snooze_minutes) or "",
+    gentle = a.gentle == true, sitting = a.sitting == true,
+    thenText = (a.then_minutes or 0) > 0 and shortInterval(a.then_minutes) or "",
   }
 end
 
@@ -307,17 +310,29 @@ local function alarmRow(a)
   })
 end
 
--- A reminder row: what it is, and a bar that fills with your screen time until it is due.
+-- A reminder row: what it is, and a bar that fills with your screen time until it is due. A gentle
+-- reminder at a clock time has no bar: it just says when.
 local function reminderRow(a)
   local on = a.enabled == true
   local screen = data().screen or {}
-  local total = math.max(60, (a.every_minutes or 1) * 60)
+  local timed = a["repeat"] ~= "every"
+  local total = math.max(60, a.total or ((a.every_minutes or 1) * 60))
   local left = a.left or total
   local when
   if not on then
     when = "Off"
+  elseif timed then
+    if a.next ~= nil then
+      when = string.upper(string.sub(whenText(a.next), 1, 1)) .. string.sub(whenText(a.next), 2)
+    else
+      when = "Done"
+    end
   elseif a.active == false then
     when = "Not at this hour or day"
+  elseif a.passed then
+    when = "After your next break"
+  elseif a.waiting then
+    when = "With the next reminder"
   elseif not screen.present then
     when = "Paused, " .. gap(left) .. " left"
   else
@@ -328,8 +343,9 @@ local function reminderRow(a)
     ui.label({ text = a.summary or "", fontSize = 11, color = "on_surface_variant", maxLines = 2, maxWidth = 190 }),
     ui.label({ text = when, fontSize = 11, color = on and "primary" or "outline", maxLines = 1, maxWidth = 190 }),
   }
-  if on then
-    table.insert(lines, ui.progress({ progress = math.max(0, math.min(1, 1 - left / total)), fill = "primary", track = "outline_variant/0.35", height = 3, radius = 2 }))
+  if on and not timed then
+    local filled = a.passed and 1 or math.max(0, math.min(1, 1 - left / total))
+    table.insert(lines, ui.progress({ progress = filled, fill = "primary", track = "outline_variant/0.35", height = 3, radius = 2 }))
   end
   local edit, trailing = rowButtons(a)
   return ui.row({
@@ -359,7 +375,8 @@ end
 local function split()
   local alarms, reminders = {}, {}
   for _, a in ipairs(data().alarms or {}) do
-    table.insert(a["repeat"] == "every" and reminders or alarms, a)
+    local reminder = a["repeat"] == "every" or (a.gentle == true and not a.timer)
+    table.insert(reminder and reminders or alarms, a)
   end
   table.sort(alarms, function(x, y)
     if x.time == y.time then
@@ -367,11 +384,23 @@ local function split()
     end
     return x.time < y.time
   end)
-  table.sort(reminders, function(x, y)
-    if x.every_minutes == y.every_minutes then
-      return x.id < y.id
+  local function group(a) -- by the gap, then the long-sitting ones, then those at a clock time
+    if a["repeat"] ~= "every" then
+      return 3
     end
-    return x.every_minutes < y.every_minutes
+    return a.sitting and 2 or 1
+  end
+  table.sort(reminders, function(x, y)
+    if group(x) ~= group(y) then
+      return group(x) < group(y)
+    end
+    if group(x) == 3 and x.time ~= y.time then
+      return x.time < y.time
+    end
+    if group(x) < 3 and x.every_minutes ~= y.every_minutes then
+      return x.every_minutes < y.every_minutes
+    end
+    return x.id < y.id
   end)
   return alarms, reminders
 end
@@ -430,8 +459,17 @@ local function remindersTab(reminders)
   end
 
   local rows = {}
+  local cared = false
   for _, a in ipairs(reminders) do
     table.insert(rows, reminderRow(a))
+    cared = cared or a.gentle == true
+  end
+  local function careButton()
+    return ui.button({
+      key = "care", text = "Add care reminders", glyph = "sparkles", variant = "outline", controlSize = "sm",
+      tooltip = "Lips, skin, bedtime and long sittings. Gentle: they do not interrupt on their own.",
+      onClick = function() run({ "care" }) end,
+    })
   end
   if #rows == 0 then
     local starts = {}
@@ -441,12 +479,16 @@ local function remindersTab(reminders)
         onClick = function() run({ "add", "every", r.every, "--label=" .. r.label }) end,
       }))
     end
+    table.insert(starts, careButton())
     table.insert(rows, emptyState("bell", "No reminders yet", "Add one of the basics with one tap.", ui.column({ gap = 6, align = "center" }, starts)))
   else
     local rest = settings().break_minutes or 5
+    if not cared then
+      table.insert(rows, ui.row({ key = "care-row", paddingV = 4, justify = "center" }, { careButton() }))
+    end
     table.insert(rows, ui.column({ key = "how", padding = 6 }, {
       ui.label({
-        text = "Only time you spend using the PC counts. Step away for " .. rest .. " minutes and they start over. Reminders due together share one strip at the top, and your screen stays usable.",
+        text = "Only time at the PC counts. A " .. rest .. " minute break starts them over, except gentle ones. Reminders due together share one strip, and your screen stays usable.",
         fontSize = 11, color = "on_surface_variant", maxWidth = 370, maxLines = 4,
       }),
     }))
@@ -544,6 +586,9 @@ local function save()
     else
       args = { "add", "every", every }
     end
+    table.insert(args, f.sitting and "--sitting" or "--no-sitting")
+    table.insert(args, "--then")
+    table.insert(args, (f.sitting and trim(f.thenText) ~= "") and trim(f.thenText) or "off")
   elseif f.id then
     args = { "edit", tostring(f.id), "--time", timeText }
   else
@@ -590,6 +635,7 @@ local function save()
   table.insert(args, f.notify and "--notify" or "--no-notify")
   table.insert(args, f.popup and "--popup" or "--no-popup")
   table.insert(args, f.dim and "--dim" or "--no-dim")
+  table.insert(args, f.gentle and "--gentle" or "--no-gentle")
   if kind ~= "every" then
     table.insert(args, f.skipAway and "--skip-if-away" or "--no-skip-if-away")
     table.insert(args, "--snooze")
@@ -662,11 +708,22 @@ local function reminderEditView()
   for _, q in ipairs({ { "15 min", "15m" }, { "30 min", "30m" }, { "1 hour", "1h" }, { "2 hours", "2h" } }) do
     table.insert(gaps, chip(q[1], trim(f.everyText) == q[2], function() f.everyText = q[2]; epoch = epoch + 1; render() end))
   end
+  table.insert(fields, choiceRow("Counts", f.sitting and "The time since your last break: comes once at that mark" or "Time at the screen: comes again and again",
+    { { "screen", "Screen time" }, { "sitting", "Sitting without a break" } }, f.sitting and "sitting" or "screen",
+    function(v) f.sitting = v == "sitting"; render() end))
   table.insert(fields, ui.column({ gap = 4 }, {
-    caption("After this much time at the screen (30m, 1h, 1h30m)"),
+    caption(f.sitting and "After this long without a break (3h, 4h)" or "After this much time at the screen (30m, 1h, 1h30m)"),
     ui.row({ gap = 4 }, gaps),
     ui.input({ key = "ev" .. e, value = f.everyText, placeholder = "30m", fontSize = 14, onChange = function(v) f.everyText = v end, onSubmit = save }),
   }))
+  if f.sitting then
+    table.insert(fields, ui.column({ gap = 4 }, {
+      caption("Then again every (empty = only once per sitting)"),
+      ui.input({ key = "th" .. e, value = f.thenText, placeholder = "1h", fontSize = 14, onChange = function(v) f.thenText = v end, onSubmit = save }),
+    }))
+  end
+  table.insert(fields, switchRow("Gentle", f.sitting and "Asks only once more if you do not answer" or "Joins another reminder, and a short break does not reset it",
+    f.gentle, function(v) f.gentle = v; render() end))
   table.insert(fields, switchRow("Only during certain hours", f.windowOn and "Between the two times below" or "Off: any time of day", f.windowOn, function(v) f.windowOn = v; render() end))
   if f.windowOn then
     table.insert(fields, ui.row({ gap = 10 }, {
@@ -743,22 +800,26 @@ local function editView()
       ui.row({ gap = 4 }, { repeatChips[4], repeatChips[5] }),
     }),
     detail,
-    heading("When it rings"),
+    heading(f.gentle and "How it shows" or "When it rings"),
+    switchRow("Gentle", "The soft strip at the top instead of the alarm screen", f.gentle, function(v) f.gentle = v; render() end),
     switchRow("Sound", "Plays for a few seconds", f.sound, function(v) f.sound = v; render() end),
     switchRow("Notification", "A message in the corner", f.notify, function(v) f.notify = v; render() end),
-    switchRow("Popup", "Stop and Snooze buttons on screen", f.popup, function(v) f.popup = v; render() end),
+    switchRow("Popup", f.gentle and "The strip, with Snooze and Done" or "Stop and Snooze buttons on screen", f.popup, function(v) f.popup = v; render() end),
   }
   if f.popup then
     table.insert(fields, switchRow("Dim the screen", "Darkens everything behind the popup", f.dim, function(v) f.dim = v; render() end))
   end
-  table.insert(fields, switchRow("Skip it if I'm away", "Not shown while the screen is locked or off, or the PC sleeps",
-    f.skipAway, function(v) f.skipAway = v; render() end))
-  table.insert(fields, ui.column({ gap = 4 }, {
-    ui.label({ text = "Snooze length in minutes (empty = use the default)", fontSize = 12, color = "on_surface_variant" }),
-    ui.input({ key = "sn" .. e, value = f.snooze, placeholder = tostring(settings().snooze_minutes or 5), fontSize = 14, onChange = function(v) f.snooze = v end }),
-  }))
+  if not f.gentle then -- a gentle one always waits for you, and snoozes like any reminder
+    table.insert(fields, switchRow("Skip it if I'm away", "Not shown while the screen is locked or off, or the PC sleeps",
+      f.skipAway, function(v) f.skipAway = v; render() end))
+    table.insert(fields, ui.column({ gap = 4 }, {
+      ui.label({ text = "Snooze length in minutes (empty = use the default)", fontSize = 12, color = "on_surface_variant" }),
+      ui.input({ key = "sn" .. e, value = f.snooze, placeholder = tostring(settings().snooze_minutes or 5), fontSize = 14, onChange = function(v) f.snooze = v end }),
+    }))
+  end
 
-  return editorFrame(f.id and "Edit alarm" or "New alarm", f.id and "Save changes" or "Save alarm", fields)
+  local what = f.gentle and "reminder" or "alarm"
+  return editorFrame((f.id and "Edit " or "New ") .. what, f.id and "Save changes" or ("Save " .. what), fields)
 end
 
 -- ---------------------------------------------------------------------------
@@ -785,6 +846,10 @@ local function settingsView()
     hold = 30
   end
 
+  local calm = s.calm_minutes or 10
+  local patience = s.gentle_wait_minutes or 30
+  local more = s.gentle_repeats or 1
+
   local rows = {
     heading("Reminders"),
     stepper("A break is", "Step away this long and they start over", rest .. " min",
@@ -803,6 +868,15 @@ local function settingsView()
       function() setSetting("reminder_dim_level", clamp(math.floor(light * 20 + 0.5) / 20 - 0.05, 0, 0.8)) end,
       function() setSetting("reminder_dim_level", clamp(math.floor(light * 20 + 0.5) / 20 + 0.05, 0, 0.8)) end),
     previewButton("strip", "Preview reminder strip"),
+    stepper("Quiet between two", "Least time from one strip to the next", calm == 0 and "off" or (calm .. " min"),
+      function() setSetting("calm_minutes", clamp(calm - 5, 0, 60)) end,
+      function() setSetting("calm_minutes", clamp(calm + 5, 0, 60)) end),
+    stepper("Gentle ones wait", "To join another strip before coming alone", patience .. " min",
+      function() setSetting("gentle_wait_minutes", clamp(patience - 10, 0, 240)) end,
+      function() setSetting("gentle_wait_minutes", clamp(patience + 10, 0, 240)) end),
+    stepper("Gentle, no answer", "Asks again this many times, " .. (s.gentle_repeat_minutes or 10) .. " min apart", more == 0 and "off" or (more .. "×"),
+      function() setSetting("gentle_repeats", clamp(more - 1, 0, 20)) end,
+      function() setSetting("gentle_repeats", clamp(more + 1, 0, 20)) end),
     stepper("Wait for full screen", "A reminder waits this long for a film or talk to end", hold == 0 and "off" or (hold .. " min"),
       function() setSetting("hold_fullscreen", clamp(hold - 5, 0, 180)) end,
       function() setSetting("hold_fullscreen", clamp(hold + 5, 0, 180)) end),

@@ -30,6 +30,12 @@ DEFAULT_SETTINGS: dict = {
     "reminder_seconds": 30,  # how long the reminder strip counts down before it closes itself
     "reminder_snooze_minutes": 1,  # "snooze" on the strip: back after this much more screen time
     "reminder_repeats": 5,  # a strip nobody answers comes back (after the same wait) this many times; 0 = never
+    "calm_minutes": 10,  # at least this long between two different strips (never longer than a reminder's own gap)
+    "gentle_wait_minutes": 30,  # a gentle reminder that is due waits this long to join another strip
+    "gentle_repeats": 1,  # a gentle strip nobody answers comes back this many times...
+    "gentle_repeat_minutes": 10,  # ...after this much more screen time
+    "long_break_minutes": 240,  # gentle reminders start over only after this long away (a night, not a tea break)
+    "gentle_keep_minutes": 120,  # a gentle reminder at a clock time waits this long for you to be there
     "reminder_dim_level": 0.4,  # the light, click-through dim behind the strip (0 to 0.8)
     "hold_fullscreen": 30,  # a reminder that falls due while a window is full screen waits for it to end, this many minutes at most (0 = never)
     "glass": "clear",  # how see-through the popup and the strip are: "clear", "balanced" or "solid"
@@ -48,6 +54,12 @@ _RANGES = {
     "reminder_seconds": (5, 300),
     "reminder_snooze_minutes": (1, 60),
     "reminder_repeats": (0, 20),
+    "calm_minutes": (0, 60),
+    "gentle_wait_minutes": (0, 240),
+    "gentle_repeats": (0, 20),
+    "gentle_repeat_minutes": (1, 60),
+    "long_break_minutes": (30, 1440),
+    "gentle_keep_minutes": (5, 720),
     "reminder_dim_level": (0.0, 0.8),
     "hold_fullscreen": (0, 180),
 }

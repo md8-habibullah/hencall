@@ -50,8 +50,14 @@ def state_path() -> Path:
 
 
 def screen_time_path() -> Path:
-    """The reminder counts, so they survive a restart of the service but not a reboot."""
+    """The live reminder counts, in memory."""
     return runtime_dir() / "screen.json"
+
+
+def saved_counts_path() -> Path:
+    """A copy of the counts on disk, written now and then, so a reboot does not lose a three-hour count."""
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(base) / APP / "counts.json"
 
 
 def frontend_path() -> Path:

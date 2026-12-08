@@ -18,9 +18,10 @@ account.
 | --- | --- |
 | Your alarms and settings | `~/.config/hencall/` (readable by you alone) |
 | Live state and how long each reminder has counted | `$XDG_RUNTIME_DIR/hencall/` (in memory, gone after a reboot) |
+| A copy of those counts (numbers and times, no labels), so a reboot does not lose them | `~/.local/state/hencall/` (readable by you alone) |
 | Log lines about alarms that rang, including their labels | your system journal |
 
-`./uninstall.sh --purge` removes the program, your alarms and your settings. The system journal is cleared by
+`./uninstall.sh --purge` removes the program, your alarms, your settings and the saved counts. The system journal is cleared by
 your system's own rules.
 
 `install.sh` may run your distribution's package manager, which downloads packages, if something is missing.

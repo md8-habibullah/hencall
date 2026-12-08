@@ -196,7 +196,7 @@ class Daemon:
     def _shutdown(self) -> None:
         self.fx.sound_stop()
         self.fx.notify_close()
-        self.fx.save_screen_time(self.engine.screen.dump())
+        self.fx.save_screen_time(self.engine.screen.dump(), lasting=True)
         self.fx.drop_idle()
         for p in (paths.socket_path(), paths.state_path()):
             try:

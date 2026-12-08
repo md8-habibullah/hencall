@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0
+
+- Gentle reminders: they join another reminder instead of interrupting, keep their count over short breaks,
+  and ask only once more.
+- Sitting reminders: after hours without a break (`alarm sitting 3h ...`), optionally repeating.
+- Gentle reminders at a clock time: the strip instead of the alarm screen.
+- `hencall care`: a ready-made set for lips, skin, bedtime and long sittings.
+- At least 10 minutes between two different reminder strips (`calm_minutes`).
+- Reminder counts are saved to disk now and then, so a reboot does not lose them.
+
 ## 0.1.0
 
 First public release.

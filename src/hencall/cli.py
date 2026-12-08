@@ -11,14 +11,15 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 
 from . import __version__, daemon, effects, fmt, paths
+from .care import BEDTIME, BEDTIME_LABEL, care_set
 from .idle import IdleWatcher
-from .model import Alarm, describe, interval_text
+from .model import Alarm, describe, span_text
 from .schedule import next_fire, resolve_once_date
 from .store import DEFAULT_SETTINGS, Store, normalize_settings
 from .timeparse import (parse_clock, parse_dates, parse_days, parse_interval, parse_month_day, parse_when)
 
 SUBCOMMANDS = {"add", "edit", "list", "ls", "rm", "remove", "on", "off", "next", "stop", "snooze",
-               "test", "settings", "status", "presence", "doctor", "daemon", "ui", "version"}
+               "test", "settings", "status", "presence", "doctor", "daemon", "ui", "version", "care"}
 
 
 class UserError(Exception):
@@ -43,6 +44,9 @@ def _add_schedule_flags(p: argparse.ArgumentParser) -> None:
                         "the clock time to --until (default 23:59); combine with --weekdays, --weekends or --days")
     g.add_argument("--until", metavar="TIME",
                    help="with --every: stop reminding after this time, like 18:00 ('off' = any hour)")
+    g.add_argument("--sitting", action=argparse.BooleanOptionalAction, default=None,
+                   help="with --every: count the time since your last break, and come at that mark")
+    g.add_argument("--then", metavar="GAP", help="with --sitting: and again after each GAP more ('off' = only once)")
 
 
 def _add_option_flags(p: argparse.ArgumentParser) -> None:
@@ -51,6 +55,9 @@ def _add_option_flags(p: argparse.ArgumentParser) -> None:
                        ("popup", "show it on screen: the alarm popup, or the reminder strip"),
                        ("dim", "dim the screen behind it (for reminders: lightly, without blocking)")):
         g.add_argument(f"--{name}", action=argparse.BooleanOptionalAction, default=None, help=text)
+    g.add_argument("--gentle", action=argparse.BooleanOptionalAction, default=None,
+                   help="a soft reminder. With --every: waits to join another one and keeps its count over short "
+                        "breaks. With a clock time: shown on the strip instead of ringing")
     g.add_argument("--skip-if-away", action=argparse.BooleanOptionalAction, default=None,
                    help="alarms only: do not ring while the screen is locked or off, or the PC slept "
                         "(reminders always wait while you are away)")
@@ -61,16 +68,18 @@ def _add_option_flags(p: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="hencall", description="Alarms, timers and break reminders for the Linux desktop.",
-        epilog="Examples:  alarm 25m Tea  |  alarm 6:30 Wake up --weekdays  |  alarm every 30m Look away  |  hencall list")
+        epilog="Examples:  alarm 25m Tea  |  alarm 6:30 Wake up --weekdays  |  alarm every 30m Look away  |  "
+               "hencall care  |  hencall list")
     p.add_argument("--version", action="version", version=f"hencall {__version__}")
     sub = p.add_subparsers(dest="cmd", metavar="command")
 
     a = sub.add_parser("add", help="add an alarm (clock time) or a timer (duration like 25m)",
                        description="WHEN is a clock time (06:30, 6:30pm, 6am) or a duration (25m, 1h30m, 90s). "
                                    "For a reminder, write: every 30m Look away  (after 30 minutes of using the "
-                                   "PC), or: 9:00 Drink water --every 1h --until 18:00  (only between those hours).")
+                                   "PC), or: 9:00 Drink water --every 1h --until 18:00  (only between those hours). "
+                                   "Or: sitting 3h Rest  (after 3 hours without a break).")
     a.add_argument("when", metavar="WHEN",
-                   help="a clock time, a duration, or 'every' followed by a gap: alarm every 30m Look away")
+                   help="a clock time, a duration, or 'every' / 'sitting' followed by a gap: alarm every 30m Look away")
     a.add_argument("label", nargs="*", help="what the alarm is for")
     a.add_argument("--label", dest="label_opt", metavar="TEXT", help="the label as one option (safe for scripts)")
     _add_schedule_flags(a)
@@ -91,6 +100,11 @@ def build_parser() -> argparse.ArgumentParser:
     for name, text in (("on", "switch alarms on"), ("off", "switch alarms off")):
         c = sub.add_parser(name, help=text)
         c.add_argument("ids", type=int, nargs="+", metavar="ID")
+
+    c = sub.add_parser("care", help="add gentle self-care reminders: lips, skin, bedtime, long sittings")
+    c.add_argument("--bedtime", metavar="TIME",
+                   help=f"when the before-sleep one comes (default {BEDTIME}; 'off' = leave it out)")
+    c.add_argument("--remove", action="store_true", help="delete the ones this command added")
 
     sub.add_parser("next", help="print the next alarm (for scripts and status bars)")
     st = sub.add_parser("stop", help="stop what is ringing, or close the reminder strip")
@@ -155,7 +169,10 @@ def _interval_fields(args: argparse.Namespace, current: Alarm | None, until_defa
     """The schedule fields of an interval alarm ('every 30m'), or {} when the flags do not ask for one."""
     cur = current if current is not None and current.repeat == "every" else None
     day_flag = args.weekdays or args.weekends or args.days
-    if args.every is None and args.until is None and not (cur and day_flag):
+    own_flag = args.sitting is not None or args.then is not None
+    if args.every is None and args.until is None and not (cur and (day_flag or own_flag)):
+        if args.sitting or args.then is not None:
+            raise UserError("--sitting goes with --every, for example: alarm sitting 3h Rest")
         return {}
     if args.every is None and cur is None:
         raise UserError("--until goes with --every, for example: alarm 9:00 Water --every 1h --until 18:00")
@@ -168,6 +185,16 @@ def _interval_fields(args: argparse.Namespace, current: Alarm | None, until_defa
         minutes = parse_interval(args.every) if args.every is not None else cur.every_minutes  # type: ignore[union-attr]
     except ValueError as err:
         raise UserError(str(err)) from None
+    sitting = args.sitting if args.sitting is not None else bool(cur and cur.sitting)
+    then = cur.then_minutes if cur and sitting else 0
+    if args.then is not None:
+        off = args.then.strip().lower() in ("", "0", "off", "none", "no")
+        if not off and not sitting:
+            raise UserError("--then is for a sitting reminder, for example: alarm sitting 6h Stop --then 1h")
+        try:
+            then = 0 if off else parse_interval(args.then)
+        except ValueError as err:
+            raise UserError(str(err)) from None
     if args.until is not None:
         until = "" if args.until.strip().lower() in ("", "off", "none", "no") else parse_clock(args.until)
     else:
@@ -180,7 +207,8 @@ def _interval_fields(args: argparse.Namespace, current: Alarm | None, until_defa
         days = parse_days(args.days)
     else:
         days = list(cur.days) if cur else []
-    return {"repeat": "every", "every_minutes": minutes, "until": until, "days": days, "month_day": 0, "dates": []}
+    return {"repeat": "every", "every_minutes": minutes, "until": until, "days": days, "month_day": 0, "dates": [],
+            "sitting": sitting, "then_minutes": then}
 
 
 def _schedule_from_flags(args: argparse.Namespace, time_str: str, now: datetime,
@@ -198,7 +226,8 @@ def _schedule_from_flags(args: argparse.Namespace, time_str: str, now: datetime,
                                     ("--date", args.date)) if on]
     if len(picked) > 1:
         raise UserError(f"Choose one way to repeat, not several: {' '.join(picked)}.")
-    blank: dict = {"days": [], "month_day": 0, "dates": [], "every_minutes": 0, "until": ""}
+    blank: dict = {"days": [], "month_day": 0, "dates": [], "every_minutes": 0, "until": "",
+                   "sitting": False, "then_minutes": 0}
     if picked == ["--daily"]:
         return {**blank, "repeat": "daily"}
     if args.weekdays:
@@ -229,6 +258,8 @@ def _apply_options(alarm: Alarm, args: argparse.Namespace) -> None:
         value = getattr(args, name)
         if value is not None:
             setattr(alarm, name, value)
+    if args.gentle is not None:
+        alarm.gentle = args.gentle
     if args.skip_if_away is not None:
         alarm.skip_if_away = args.skip_if_away
     if args.snooze is not None:
@@ -260,13 +291,20 @@ def _reminder_row(a: Alarm, live: dict, present: bool) -> tuple[str, ...]:
         when = "service not running"
     elif not live.get("active"):
         when = "outside its days or hours"
+    elif live.get("passed"):
+        when = "after your next break"
+    elif live.get("waiting"):
+        when = "with the next one"
     elif not present:
         when = f"paused, {fmt.delta(live['left'])} left"
     else:
         when = f"in {fmt.delta(live['left'])}"
-    every = interval_text(a.every_minutes)
-    return (str(a.id), "1 h" if every == "hour" else every, a.label or "-", when,
-            describe(a).partition(", ")[2] or "any time", _flags(a))
+    every = span_text(a.every_minutes)
+    if a.sitting:
+        every = f"sitting {every}" + (f", +{span_text(a.then_minutes)}" if a.then_minutes else "")
+    window = describe(replace(a, sitting=False, then_minutes=0, gentle=False)).partition(", ")[2]
+    only = ", ".join(x for x in (window, "gentle" if a.gentle else "") if x)
+    return (str(a.id), every, a.label or "-", when, only or "any time", _flags(a))
 
 
 def _daemon_state() -> dict:
@@ -289,8 +327,11 @@ def _print_table(rows: list[tuple[str, ...]], head: tuple[str, ...]) -> None:
 def cmd_add(args: argparse.Namespace) -> int:
     now = datetime.now()
     words = list(args.label)
-    start_now = args.when.lower() == "every"  # alarm every 30m Look away: counts from now, all day
+    # alarm every 30m Look away / alarm sitting 3h Rest: counts from now, all day
+    start_now = args.when.lower() in ("every", "sitting")
     if start_now:
+        if args.when.lower() == "sitting":
+            args.sitting = True
         if not words:
             raise UserError("Say how often, for example: alarm every 30m Look away")
         if args.every is not None:
@@ -304,7 +345,7 @@ def cmd_add(args: argparse.Namespace) -> int:
         d = store.settings["defaults"]
         if kind == "duration":
             if any((args.daily, args.weekdays, args.weekends, args.days, args.monthly, args.date,
-                    args.every, args.until)) or args.repeat not in (None, "once"):
+                    args.every, args.until, args.sitting, args.then)) or args.repeat not in (None, "once"):
                 raise UserError("A timer rings once. Give a clock time (like 06:30) to repeat it.")
             target = now + timedelta(seconds=int(value))
             alarm = Alarm(id=0, time=target.strftime("%H:%M:%S"), label=label or _duration_label(int(value)),
@@ -315,8 +356,9 @@ def cmd_add(args: argparse.Namespace) -> int:
             for k, v in _schedule_from_flags(args, time_str, now, until_default="" if start_now else "23:59").items():
                 setattr(alarm, k, v)
         alarm.sound, alarm.notify, alarm.popup, alarm.dim = d["sound"], d["notify"], d["popup"], d["dim"]
-        if alarm.repeat == "every":  # a reminder is a nudge, not an alarm: no bell; its dim is light and blocks nothing
-            alarm.sound, alarm.dim = False, True
+        alarm.gentle = bool(args.gentle)
+        if alarm.is_reminder():  # a nudge, not an alarm: no bell; its dim is light and blocks nothing (gentle: none)
+            alarm.sound, alarm.dim = False, alarm.sitting or not alarm.gentle
         _apply_options(alarm, args)
         alarm.armed_from = time.time()
         alarm.validate()
@@ -329,7 +371,7 @@ def cmd_add(args: argparse.Namespace) -> int:
               "counting only the time you use the PC")
     else:
         nxt = next_fire(alarm, alarm.armed_from)
-        what = "Timer" if alarm.timer else "Alarm"
+        what = "Timer" if alarm.timer else "Gentle reminder" if alarm.gentle else "Alarm"
         print(f"{what} {alarm.id} set: {alarm.label or '(no label)'}, {fmt.when(nxt, time.time())} "
               f"(in {fmt.delta(nxt - time.time())})"
               + (f", {describe(alarm).lower()}" if not alarm.timer and alarm.repeat != "once" else ""))
@@ -414,7 +456,7 @@ def cmd_rm(args: argparse.Namespace) -> int:
     store = Store()
     missing = []
     with store.transaction():
-        reminders = {a.id for a in store.alarms if a.repeat == "every"}
+        reminders = {a.id for a in store.alarms if a.is_reminder()}
         for i in args.ids:
             if not store.remove(i):
                 missing.append(i)
@@ -447,10 +489,51 @@ def cmd_onoff(args: argparse.Namespace, on: bool) -> int:
     _notify_daemon(cancel_snooze=[] if on else list(args.ids))
     for i in args.ids:
         if i not in missing:
-            kind = "Reminder" if store.get(i).repeat == "every" else "Alarm"
+            kind = "Reminder" if store.get(i).is_reminder() else "Alarm"
             print(f"{kind} {i} is {'on' if on else 'off'}")
     if missing:
         raise UserError(f"There is no alarm {', '.join(map(str, missing))}.")
+    return 0
+
+
+def cmd_care(args: argparse.Namespace) -> int:
+    bedtime: str | None = BEDTIME
+    if args.bedtime is not None:
+        off = args.bedtime.strip().lower() in ("off", "none", "no")
+        bedtime = None if off else parse_clock(args.bedtime)
+    store = Store()
+    added: list[Alarm] = []
+    moved: Alarm | None = None
+    removed: list[int] = []
+    with store.transaction():
+        if args.remove:
+            labels = {item["label"] for item in care_set()}
+            removed = [a.id for a in store.alarms if a.label in labels and a.gentle]
+            for i in removed:
+                store.remove(i)
+        else:
+            have = {a.label: a for a in store.alarms}
+            d = store.settings["defaults"]
+            for item in care_set(bedtime):
+                old = have.get(item["label"])
+                if old is not None:
+                    if item["label"] == BEDTIME_LABEL and args.bedtime is not None and old.time != item["time"]:
+                        old.time, old.armed_from, old.last_fired, old.enabled = item["time"], time.time(), 0.0, True
+                        moved = old
+                    continue
+                fields = {"time": datetime.now().strftime("%H:%M:%S"), "sound": False, "notify": d["notify"],
+                          "popup": d["popup"], **item}
+                added.append(store.add(Alarm(id=0, armed_from=time.time(), **fields)))
+    _notify_daemon(cancel_snooze=removed)
+    if args.remove:
+        print(f"Deleted {len(removed)} care reminder(s).")
+        return 0
+    for a in added:
+        print(f"  added {a.id}: {a.label}  ({describe(a).removesuffix(', gentle').lower()})")
+    if moved:
+        print(f"  moved {moved.id}: the before-sleep reminder now comes at {moved.time[:5]}")
+    if not added and not moved:
+        print("The care reminders are already set. See: hencall list")
     return 0
 
 
@@ -560,7 +643,7 @@ def cmd_status(_: argparse.Namespace) -> int:
         print(f"Next: {fmt.when(nxt['at'], time.time())}  {nxt['title']}")
     else:
         print("Next: nothing scheduled")
-    reminders = [a for a in st["alarms"] if a["repeat"] == "every"]
+    reminders = [a for a in st["alarms"] if a["repeat"] == "every" or a.get("gentle")]
     print(f"Alarms: {len(st['alarms']) - len(reminders)}")
     print(f"Reminders: {sum(1 for a in reminders if a['enabled'])} on, {len(reminders)} in all")
     screen = st.get("screen", {})
@@ -660,6 +743,7 @@ def main(argv: list[str] | None = None) -> int:
             "remove": cmd_rm, "next": cmd_next, "stop": cmd_stop, "snooze": cmd_snooze,
             "test": cmd_test, "settings": cmd_settings, "status": cmd_status, "presence": cmd_presence,
             "doctor": cmd_doctor,
+            "care": cmd_care,
             "daemon": cmd_daemon,
             "ui": cmd_ui,
         }

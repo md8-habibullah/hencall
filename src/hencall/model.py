@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field, fields
+import re
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import date
 
 from .timeparse import parse_clock
@@ -31,6 +32,9 @@ class Alarm:
     snooze_minutes: int = 0  # 0 = use the global default
     sound_file: str = ""  # "" = use the global sound
     timer: bool = False  # made from a duration; removed once it has rung
+    gentle: bool = False  # a soft reminder, see reminders.py. On a clock time: the strip instead of the alarm screen
+    sitting: bool = False  # every: counts the time since your last break; `every_minutes` is when it comes
+    then_minutes: int = 0  # sitting: and again after each this many more minutes (0 = once per sitting)
     armed_from: float = 0.0  # only occurrences after this moment may ring
     last_fired: float = 0.0
 
@@ -63,10 +67,18 @@ class Alarm:
             if any(not isinstance(d, int) or not 0 <= d <= 6 for d in self.days):
                 raise ValueError("Days are Monday (0) to Sunday (6).")
             self.days = sorted(set(self.days))
+            if not isinstance(self.then_minutes, int) or not 0 <= self.then_minutes <= 1440:
+                raise ValueError("'Then every' is between 1 minute and 24 hours (0 = only once).")
+            if self.then_minutes and not self.sitting:
+                raise ValueError("'Then every' is only for a sitting reminder.")
             if self.until:
                 self.until = parse_clock(self.until)
                 if clock_seconds(self.until) < clock_seconds(self.time):
                     raise ValueError("The last ring of the day must not be earlier than the first.")
+        if self.repeat != "every" and (self.sitting or self.then_minutes):
+            raise ValueError("A sitting reminder counts time at the PC, not a clock time.")
+        if self.gentle and self.timer:
+            raise ValueError("A timer rings. 'Gentle' is for reminders and clock times.")
         if self.repeat in ("once", "dates"):
             if not self.dates:
                 raise ValueError("This alarm needs a date.")
@@ -83,17 +95,28 @@ class Alarm:
         return parts[0], parts[1], parts[2] if len(parts) > 2 else 0
 
     def title(self) -> str:
-        return self.label or ("Reminder" if self.repeat == "every" else "Alarm")
+        return self.label or ("Reminder" if self.is_reminder() else "Alarm")
+
+    def is_reminder(self) -> bool:
+        """Shown on the reminder strip rather than on the alarm screen."""
+        return self.repeat == "every" or self.gentle
 
 
-_ICON_WORDS = (("droplet", ("water", "drink", "hydrat")), ("walk", ("walk", "stand", "stretch", "move")),
-               ("eye", ("eye", "look", "screen", "blink")))
+# The first match wins; words are matched from their start, so "boil" is not "oil".
+_ICON_WORDS = (("moon", ("sleep", "bed", "night")),
+               ("sparkles", ("lip", "skin", "moisturi", "lotion", "cream", "vaseline", "balm", "oil", "face")),
+               ("droplet", ("water", "drink", "hydrat")),
+               ("walk", ("walk", "stand", "stretch", "move")),
+               ("eye", ("eye", "look", "screen", "blink")),
+               ("coffee", ("break", "rest")))
 
 
-def reminder_icon(label: str) -> str:
+def reminder_icon(a: Alarm) -> str:
     """A fitting glyph name for the popup and the panel, guessed from the words of the label."""
-    text = label.lower()
-    return next((icon for icon, words in _ICON_WORDS if any(w in text for w in words)), "bell")
+    if a.sitting:
+        return "coffee"
+    text = a.label.lower()
+    return next((icon for icon, words in _ICON_WORDS if any(re.search(rf"\b{w}", text) for w in words)), "bell")
 
 
 def clock_seconds(text: str) -> int:
@@ -134,18 +157,30 @@ def interval_text(minutes: int) -> str:
     return f"{minutes} min"
 
 
+def span_text(minutes: int) -> str:
+    """A length of time: 60 -> '1 h', 90 -> '90 min'."""
+    return "1 h" if minutes == 60 else interval_text(minutes)
+
+
 def describe(a: Alarm, today: date | None = None) -> str:
     """How the repeat reads to a person: 'Weekdays', 'Mon, Wed', 'Monthly on the 15th'."""
     today = today or date.today()
     if a.timer:
         return "Timer"
+    if a.repeat != "every" and a.gentle:
+        return f"{describe(replace(a, gentle=False), today)}, gentle"
     if a.repeat == "every":
-        text = f"Every {interval_text(a.every_minutes)}"
+        if a.sitting:
+            text = f"After {span_text(a.every_minutes)} without a break"
+            if a.then_minutes:
+                text += f", then every {interval_text(a.then_minutes)}"
+        else:
+            text = f"Every {interval_text(a.every_minutes)}"
         if a.until:
             text += f", {a.time[:5]}-{a.until[:5]}"
         if a.days and sorted(set(a.days)) != list(range(7)):
             text += f", {_days_text(a.days).lower()}"
-        return text
+        return f"{text}, gentle" if a.gentle and not a.sitting else text
     if a.repeat == "daily":
         return "Every day"
     if a.repeat == "weekly":

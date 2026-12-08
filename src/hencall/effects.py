@@ -22,6 +22,7 @@ MAX_SOUND_FAILURES = 5
 IDLE_AFTER = 120.0  # no key or pointer input for this long means you are not at the screen
 PRESENCE_CACHE = 5.0  # how long one look at the lock and monitor state is trusted...
 PRESENCE_CACHE_IDLE = 30.0  # ...or this long when idle input is reported anyway (each look runs a few commands)
+DISK_EVERY = 300.0  # the reminder counts go to disk at most this often (and when the service stops)
 
 
 def _player_command(path: str, volume: float) -> list[str] | None:
@@ -138,6 +139,7 @@ class SystemEffects:
         self._wants_window = False  # the last published state has something that needs a popup or strip
         self._looked = 0.0
         self._hidden_since: float | None = None  # locked or screens off since
+        self._saved_to_disk = 0.0
 
     # -- logging -----------------------------------------------------------
     def log(self, message: str) -> None:
@@ -212,22 +214,32 @@ class SystemEffects:
                 self._hidden_since = now
         return self._hidden_since
 
-    # -- reminder counts (RAM) -----------------------------------------------
+    # -- reminder counts: in memory, and now and then on disk ------------------
     def load_screen_time(self) -> dict:
-        try:
-            data = json.loads(paths.screen_time_path().read_text())
-        except (OSError, ValueError):
-            return {}
-        return data if isinstance(data, dict) else {}
+        for path in (paths.screen_time_path(), paths.saved_counts_path()):  # the disk copy: after a reboot
+            try:
+                data = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict):
+                return data
+        return {}
 
-    def save_screen_time(self, data: dict) -> None:
-        try:
-            paths.ensure_runtime_dir()
-            tmp = paths.screen_time_path().with_suffix(".tmp")
-            tmp.write_text(json.dumps(data))
-            os.replace(tmp, paths.screen_time_path())
-        except OSError as err:
-            self.log(f"could not save the reminder counts: {err}")
+    def save_screen_time(self, data: dict, lasting: bool = False) -> None:
+        text = json.dumps(data)
+        targets = [paths.screen_time_path()]
+        if lasting or not 0 <= time.time() - self._saved_to_disk < DISK_EVERY:  # go easy on the disk
+            targets.append(paths.saved_counts_path())
+            self._saved_to_disk = time.time()
+        for path in targets:
+            try:
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(text)
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, path)
+            except OSError as err:
+                self.log(f"could not save the reminder counts: {err}")
 
     def wake_screen(self) -> None:
         if not wake_monitors():

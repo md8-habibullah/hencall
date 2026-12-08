@@ -28,7 +28,8 @@ Three rules shape the design:
 | `timeparse.py` | Parses what people type: `6:30pm`, `25m`, `mon-fri`, `last`, dates. |
 | `model.py` | The `Alarm` record, its validation and plain-English description. |
 | `schedule.py` | `next_fire(alarm, after)`: the next ring of an alarm. Pure. |
-| `reminders.py` | `ScreenTime`: time at the screen per reminder, breaks, and which ones are due together. Pure. |
+| `reminders.py` | `ScreenTime`: the scheduler for the strip: screen time, breaks, grouping, the calm gap. Pure. |
+| `care.py` | The ready-made set behind `hencall care`. |
 | `store.py` | JSON files, written atomically under a file lock; settings and their limits. |
 | `engine.py` | What is due, the alarm screen (any number of alarms), the reminder strip, snooze, timeout, missed. Pure but for `effects`. |
 | `effects.py` | Sound (a player loop), notifications (`notify-send`), screen wake, publishing state, presence (`away_since`, `screen_locked`, `screens_off`) and `fullscreen_window` (the focused window's mode, from `hyprctl -j activewindow`). |
@@ -57,6 +58,8 @@ Three rules shape the design:
 - `every` is a reminder: `every_minutes` (1 to 1440) of screen time, an optional daily window `time` to
   `until` (`""` = any hour, and `time` is then unused) and `days` as an optional filter (empty = every day).
   It has no clock occurrences: `next_fire` returns None and `reminders.py` handles it.
+- `sitting: true` (with `every`) compares `every_minutes` with the time since the last break; `then_minutes`
+  repeats it. `gentle: true` changes how a reminder behaves; on a clock-time record it means "strip, not ring".
 - Ids are never reused. `time` is `HH:MM` or `HH:MM:SS` (timers keep their seconds).
 - An occurrence rings only if it is later than `max(armed_from, last_fired)`. Creating, editing or
   re-enabling an alarm sets `armed_from` to now, so setting 06:30 at 06:31 means tomorrow.
@@ -171,8 +174,9 @@ monitor off). Then:
 
 - at the screen, the time since the last tick is added to every counter whose days and hours include now;
 - on leaving, the time counted since you actually left is taken back (idleness is reported late by nature);
-- away for `break_minutes`, or a gap between ticks over `SLEEP_GAP` (90 s, the PC slept) that long, zeroes all;
-- when a counter reaches its gap, every reminder within `min(5 min, gap / 4)` of being due joins it on one
+- away for `break_minutes`, or a gap between ticks over `SLEEP_GAP` (90 s, the PC slept) that long, zeroes all
+  but the gentle counters, which only `long_break_minutes` away zeroes;
+- when a strip comes up, every reminder within `min(max(5 min, calm_minutes), gap / 4)` of being due joins it on one
   strip, and all of those counters restart; Done restarts them again from the press (a full gap after Done);
 - snooze sets a `quiet` period of screen time in which nothing at all is shown, then the snoozed ones return;
 - a reminder that is due while the focused window is full screen is held (`_waits_for_full_screen`): the
@@ -184,11 +188,26 @@ monitor off). Then:
   front end could draw is not repeated, since nothing could stop it. A strip covered by an alarm returns
   afterwards without counting.
 
-The counters are saved to `$XDG_RUNTIME_DIR/hencall/screen.json`, so restarting the service keeps them and a
-reboot does not. Adding, editing or switching on a reminder changes its `armed_from`, which zeroes its counter.
+The counters are saved to `$XDG_RUNTIME_DIR/hencall/screen.json` (with a copy on disk, below), so neither a
+restart of the service nor a quick reboot loses them. Adding, editing or switching on a reminder changes its `armed_from`, which zeroes its counter.
 
 Lock and monitor state come from `loginctl` and `hyprctl`. Both have a 1.5 s timeout and an unknown answer
 counts as "here". With idle detection working they are asked at most every 30 s.
+
+### The calm scheduler
+
+`take_due` is the only place a strip's content is chosen. Two questions are kept apart:
+
+- *May a strip come up now?* `opens_in(a)` for some reminder is 0. It is `left(a)` (screen time to go) held back
+  by a snooze (`quiet`) and by the calm gap (`calm_left`: `min(calm, own gap) - time since the last strip`).
+  A due gentle interval reminder adds `gentle_wait_minutes` of patience.
+- *What goes on it?* Everything that `_joins`: due or nearly due ordinary and gentle reminders, due sitting
+  marks, waiting clock-time notes and elapsed retries. Of several sitting marks only the longest stays.
+
+Retries are kept per reminder (`retry`, `ignored`), so a mixed strip chases each one its own way. A snooze or an
+ordinary repeat ignores the calm gap; a gentle follow-up respects it. A gentle clock time that fires is only a
+`notes` entry with an expiry. Counts, marks, retries and notes are dumped to `screen.json` in RAM, and to
+`~/.local/state/hencall/counts.json` at most every 5 minutes and when the service stops.
 
 ## Alarms that skip when you are away
 

@@ -5,4 +5,4 @@ screen dim) and shows reminders by screen time; the `hencall` command and the
 optional Noctalia panel manage them.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

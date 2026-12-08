@@ -93,7 +93,9 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(out["defaults"], {"sound": True, "notify": True, "popup": True, "dim": False})
 
 
-class CliTests(unittest.TestCase):
+class CliCase(unittest.TestCase):
+    """Runs the command against throwaway folders, with no service."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -118,6 +120,8 @@ class CliTests(unittest.TestCase):
     def alarms(self):
         return Store().alarms
 
+
+class CliTests(CliCase):
     def test_add_once_repeat_kinds(self):
         self.assertEqual(self.run_cli("add", "06:30", "Wake", "up")[0], 0)
         self.run_cli("add", "07:00", "--daily")
