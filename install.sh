@@ -95,6 +95,12 @@ else
   ln -sfn "$share/bin/alarm" "$bindir/alarm"
   say "Installed the program to $share and linked hencall and alarm in $bindir."
 fi
+# Write down where this came from and how, so that  hencall update  can pull and install again the same way.
+if [ "$link" = 0 ]; then
+  opts=()
+  for arg in "$@"; do [ "$arg" = --no-deps ] || opts+=("$arg"); done
+  printf '%s\n%s\n' "$repo" "${opts[*]-}" > "$share/source"
+fi
 case ":$PATH:" in
   *":$bindir:"*) ;;
   *) say "Note: $bindir is not on your PATH. Add it to your shell profile to use 'hencall' and 'alarm'." ;;

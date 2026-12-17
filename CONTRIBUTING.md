@@ -6,7 +6,7 @@ Thank you for helping. Problems and ideas go to **Issues**, questions to **Discu
 
 ```sh
 ./install.sh --link                          # the installed commands point at this folder
-python3 -m unittest discover -s tests -t .   # no dependencies, no display needed
+python3 -m unittest discover -s tests -t .   # no dependencies, no display needed (add lua5.4 to run the plugin's Luau tests too)
 systemctl --user restart hencall            # after changing the service code
 journalctl --user -u hencall -f             # what it is doing
 ```

@@ -15,11 +15,12 @@ import time as _time
 from dataclasses import dataclass, field, replace
 from typing import Callable, Protocol
 
+from . import clocks as clk
 from . import fmt, phrases
 from .model import Alarm, describe, reminder_icon
 from .reminders import NEVER, ScreenTime, Timing, in_order, in_window
 from .schedule import cursor, next_fire
-from .store import Store
+from .store import ClockStore, Store
 
 MAX_SLEEP = 20.0  # re-check the wall clock at least this often (covers suspend and clock jumps)
 PRESENCE_GRACE = 60.0  # an alarm that skips when you are away is dropped if it is more than this late (the PC slept)
@@ -82,10 +83,18 @@ class Nudge:
 
 
 class Engine:
-    def __init__(self, store: Store, fx: Effects, clock: Callable[[], float] = _time.time):
+    def __init__(self, store: Store, fx: Effects, clock: Callable[[], float] = _time.time,
+                 clock_store: ClockStore | None = None):
         self.store = store
         self.fx = fx
         self.clock = clock
+        # Timers and the stopwatch live beside the alarms. Only this engine changes them.
+        self.clock_store = clock_store or ClockStore(store.alarms_path.with_name("clocks.json"))
+        self.clocks = self.clock_store.load()
+        if self.clock_store.problem:
+            fx.log(self.clock_store.problem)
+        # timer ring id -> (what the timer was, whether that was its last run): needed for "+ N min" afterwards
+        self.timer_rings: dict[int, tuple[clk.Timer, bool]] = {}
         self.ring: Ring | None = None
         self.nudge: Nudge | None = None
         self.queue: list[Pending] = []
@@ -122,6 +131,8 @@ class Engine:
             changed = True
         if self._collect_due(now):
             changed = True
+        if self._collect_timers(now):
+            changed = True
         if self.queue:
             changed = True
             pending, self.queue = self.queue, []
@@ -135,6 +146,8 @@ class Engine:
                 self._ring(ready, now)
         if self._tick_reminders(now):
             changed = True
+        if self.timer_rings and self.ring is None and not self.queue:
+            self.timer_rings.clear()  # nothing can be extended any more
         if self.ring:  # a reminder's sound plays once
             self.fx.sound_tick()
         if changed or (self.strip_items() and now - self._published >= REMINDER_POLL):
@@ -154,6 +167,9 @@ class Engine:
                 t = min(t, nxt)
         for until, _ in self.snoozed.values():
             t = min(t, until)
+        end = self.clocks.next_end()
+        if end is not None:
+            t = min(t, end)
         items = self.strip_items()
         if items:
             t = min(t, now + REMINDER_POLL)
@@ -267,7 +283,10 @@ class Engine:
             self.fx.sound_start(loud.sound_file or s["sound_file"], float(s["volume"]))
         if notify:
             first = entries[0]
-            if len(entries) == 1:
+            if len(entries) == 1 and clk.is_timer_ring(first.alarm.id):
+                title, body = first.alarm.title(), "Timer finished"
+                snooze = f"+{self._snooze_minutes(first.alarm)} min"
+            elif len(entries) == 1:
                 title = first.alarm.title() if first.cause != "snooze" else f"{first.alarm.title()} (snoozed)"
                 body, snooze = first.alarm.time[:5], f"Snooze {self._snooze_minutes(first.alarm)} min"
             else:
@@ -299,6 +318,9 @@ class Engine:
         return gone
 
     def _snooze_entry(self, a: Alarm, minutes: int | None, now: float) -> None:
+        if clk.is_timer_ring(a.id):  # "+ N min" on a timer: it runs again, in the Timers tab and on the bar
+            self._extend_timer(a.id, (minutes or self._extra_minutes()) * 60, now)
+            return
         self.snoozed[a.id] = (now + (minutes or self._snooze_minutes(a)) * 60, a)
 
     def _timeout(self, now: float) -> None:
@@ -317,8 +339,14 @@ class Engine:
         self._leave_ring(again, "snooze")
         self._leave_ring(None, "timeout")
         if missed and self.settings["notifications_enabled"]:
-            self.fx.notify_missed("Missed alarm" if len(missed) == 1 else "Missed alarms",
-                                  ", ".join(f"{a.title()} at {a.time[:5]}" for a in missed))
+            timers = [a for a in missed if clk.is_timer_ring(a.id)]
+            alarms = [a for a in missed if not clk.is_timer_ring(a.id)]
+            if alarms:
+                self.fx.notify_missed("Missed alarm" if len(alarms) == 1 else "Missed alarms",
+                                      ", ".join(f"{a.title()} at {a.time[:5]}" for a in alarms))
+            if timers:
+                self.fx.notify_missed("Timer finished" if len(timers) == 1 else "Timers finished",
+                                      ", ".join(f"{a.title()} at {a.time[:5]}" for a in timers))
 
     # -- reminders: screen time, not clock time -----------------------------
     def reminders(self) -> list[Alarm]:
@@ -576,6 +604,159 @@ class Engine:
             del self.snoozed[alarm_id]
         self.publish()
 
+    # -- timers --------------------------------------------------------------
+    def _extra_minutes(self) -> int:
+        return int(self.settings["timer_extra_minutes"])
+
+    def _save_clocks(self) -> None:
+        self.clock_store.save(self.clocks)
+
+    def _clocks_changed(self) -> None:
+        self._save_clocks()
+        self.publish()
+
+    def _collect_timers(self, now: float) -> bool:
+        """Timers that reached their end: ring (like an alarm), or, if the PC slept through it, say so."""
+        due = self.clocks.due(now)
+        if not due:
+            return False
+        grace = float(self.settings["grace_minutes"]) * 60
+        for t in due:
+            late = now - t.ends_at
+            snap, final = self.clocks.finish(t, now)
+            if late > grace:
+                self.fx.log(f"timer {snap.id} '{snap.title()}' ended {fmt.delta(late)} ago: not rung")
+                if self.settings["notifications_enabled"]:
+                    self.fx.notify_missed("Timer finished", f"{snap.title()}, {fmt.delta(late)} ago")
+                continue
+            self.fx.log(f"timer {snap.id} '{snap.title()}' ended (run {snap.run}"
+                        f"{'' if snap.cycles == 1 else ' of ' + (str(snap.cycles) if snap.cycles else 'many')})")
+            ring_id = clk.TIMER_RING_BASE + snap.id
+            self.timer_rings[ring_id] = (snap, final)
+            self.queue.append(Pending(self._timer_alarm(snap, ring_id), "timer"))
+        self._save_clocks()
+        return True
+
+    def _timer_alarm(self, snap: clk.Timer, ring_id: int) -> Alarm:
+        """What the alarm screen needs to show a finished timer. Never stored, never validated."""
+        from datetime import datetime
+        when = datetime.fromtimestamp(snap.ends_at)
+        return Alarm(id=ring_id, time=when.strftime("%H:%M:%S"), label=snap.title(), repeat="once",
+                     dates=[when.date().isoformat()], sound=snap.sound, notify=snap.notify, popup=snap.popup,
+                     dim=snap.dim, snooze_minutes=self._extra_minutes())
+
+    def _extend_timer(self, ring_id: int, seconds: int, now: float) -> None:
+        info = self.timer_rings.get(ring_id)
+        if info is None:
+            return
+        snap, final = info
+        if final:  # it was removed when it ended: it runs again, for just this long
+            self.clocks.revive(snap, seconds, now)
+        elif self.clocks.get(snap.id) is not None:  # a repeating timer is still running: give the current run more
+            self.clocks.add_time(snap.id, seconds, now)
+        self.fx.log(f"timer {snap.id} '{snap.title()}': {fmt.span(seconds)} more")
+        self._save_clocks()
+
+    def timer_start(self, seconds: int, label: str = "", cycles: int = 1, **flags) -> dict:
+        """Start a timer now. `flags` (sound, notify, popup, dim) left out or None come from the settings."""
+        now = self.clock()
+        d = self.settings["defaults"]
+        use = {k: (d[k] if flags.get(k) is None else bool(flags[k])) for k in ("sound", "notify", "popup", "dim")}
+        t = self.clocks.start(int(seconds), now, label=label, cycles=int(cycles), **use)
+        self.fx.log(f"timer {t.id} '{t.title()}' started")
+        self._clocks_changed()
+        return next(v for v in self.clocks.timer_views(now) if v["id"] == t.id)
+
+    def timer_act(self, op: str, ids: list[int] | None = None, seconds: int = 0, label: str = "") -> list[int]:
+        """pause | resume | restart | add | rename | rm on these timers (None = every timer it applies to).
+        Returns the ids that really changed. An unknown id is an error and changes nothing."""
+        now = self.clock()
+        known = {t.id for t in self.clocks.timers}
+        if ids is None:
+            if op in ("add", "rename"):
+                raise clk.ClockError("Say which timer.")
+            pick = [t.id for t in self.clocks.timers if op in ("restart", "rm")
+                    or (op == "pause" and t.state == "running") or (op == "resume" and t.state == "paused")]
+        else:
+            missing = [i for i in ids if i not in known]
+            if missing:
+                raise clk.ClockError(f"There is no timer {missing[0]}. See: hencall timer list")
+            pick = list(dict.fromkeys(ids))
+        changed: list[int] = []
+        for i in pick:
+            if op == "pause":
+                did = self.clocks.pause(i, now)
+            elif op == "resume":
+                did = self.clocks.resume(i, now)
+            elif op == "restart":
+                self.clocks.restart(i, now)
+                did = True
+            elif op == "add":
+                self.clocks.add_time(i, int(seconds), now)
+                did = True
+            elif op == "rename":
+                self.clocks.rename(i, label)
+                did = True
+            elif op == "rm":
+                self.clocks.remove(i)
+                did = True
+            else:
+                raise clk.ClockError(f"Unknown timer action '{op}'.")
+            if did:
+                changed.append(i)
+        if changed:
+            self.fx.log(f"timer {op}: {', '.join(map(str, changed))}")
+            self._clocks_changed()
+        return changed
+
+    def preset_add(self, seconds: int, label: str = "", cycles: int = 1) -> dict:
+        p = self.clocks.add_preset(int(seconds), label, int(cycles))
+        self._clocks_changed()
+        return p
+
+    def preset_remove(self, number: int) -> dict:
+        p = self.clocks.remove_preset(int(number))
+        self._clocks_changed()
+        return p
+
+    # -- the stopwatch --------------------------------------------------------
+    def _moment(self, at) -> float:
+        """The time a front end pressed a button: its own timestamp if it is a believable one (a few seconds old at
+        most, never in the future), so the ~100 ms it takes to start the `hencall` command does not count."""
+        now = self.clock()
+        try:
+            at = float(at)
+        except (TypeError, ValueError):
+            return now
+        return at if now - 5.0 <= at <= now else now
+
+    def stopwatch_act(self, op: str, at=None) -> dict:
+        """start | pause | resume | toggle | lap | reset | clear_history. Returns {"changed": bool, "lap": row | None}."""
+        now = self._moment(at)
+        sw = self.clocks.stopwatch
+        lap = None
+        if op == "toggle":
+            op = "pause" if sw.state == "running" else "start"
+        if op in ("start", "resume"):
+            if op == "resume" and sw.state != "paused":
+                raise clk.ClockError("The stopwatch is not paused.")
+            changed = self.clocks.sw_start(now)
+        elif op == "pause":
+            changed = self.clocks.sw_pause(now)
+        elif op == "lap":
+            lap = self.clocks.sw_lap(now)
+            changed = True
+        elif op == "reset":
+            changed = self.clocks.sw_reset(now)
+        elif op == "clear_history":
+            changed = self.clocks.clear_history() > 0
+        else:
+            raise clk.ClockError(f"Unknown stopwatch action '{op}'.")
+        if changed:
+            self.fx.log(f"stopwatch {op}")
+            self._clocks_changed()
+        return {"changed": changed, "lap": lap, "stopwatch": self.clocks.stopwatch_view(self.clock())}
+
     # -- the picture of the world the front ends read -----------------------
     def snapshot(self) -> dict:
         now = self.clock()
@@ -617,12 +798,19 @@ class Engine:
                 alarms.append(d)
         upcoming = [(x["snoozed_until"] or x["next"], x) for x in alarms
                     if (x["snoozed_until"] or x["next"]) is not None]
+        for t in self.clocks.timers:
+            if t.state == "running":
+                upcoming.append((t.ends_at, {"id": clk.TIMER_RING_BASE + t.id, "label": t.title(), "repeat": "timer"}))
         nearest = min(upcoming, key=lambda p: p[0]) if upcoming else None
         return {
             "version": 2,
             "updated": now,
             "settings": self.settings,
             "alarms": alarms,
+            "timers": self.clocks.timer_views(now),
+            "stopwatch": self.clocks.stopwatch_view(now),
+            "stopwatch_history": self.clocks.history_views(),
+            "presets": self.clocks.presets,
             "ringing": self._ring_state(),
             "nudge": self._nudge_state(),
             "screen": {"counting": counting, "present": present, "since_break": self.screen.session,
@@ -635,22 +823,32 @@ class Engine:
         if nearest is None:
             return None
         at, d = nearest
+        timer = d["repeat"] == "timer"
         reminder = d["repeat"] == "every" or d.get("gentle")
-        return {"id": d["id"], "at": at, "kind": "reminder" if reminder else "alarm",
-                "title": d["label"] or ("Reminder" if reminder else "Alarm")}
+        kind = "timer" if timer else "reminder" if reminder else "alarm"
+        return {"id": d["id"], "at": at, "kind": kind, "title": d["label"] or ("Reminder" if reminder else "Alarm")}
 
     def _ring_state(self) -> dict | None:
         r = self.ring
         if r is None:
             return None
-        items = [{"id": e.alarm.id, "label": e.alarm.label, "title": e.alarm.title(), "time": e.alarm.time[:5],
-                  "cause": e.cause, "snooze_minutes": self._snooze_minutes(e.alarm)} for e in r.entries]
+        items = [self._ring_item(e) for e in r.entries]
         return {
             **items[0],  # the first one, for anything that shows a single line
             "items": items, "many": r.many, "started": r.started, "deadline": r.deadline,
             "ring_seconds": self.settings["ring_seconds"], "popup": r.popup, "dim": r.dim,
             "dim_level": self.settings["dim_level"], "sound": r.sound,
         }
+
+    def _ring_item(self, e: Pending) -> dict:
+        a = e.alarm
+        item = {"id": a.id, "label": a.label, "title": a.title(), "time": a.time[:5], "cause": e.cause,
+                "snooze_minutes": self._snooze_minutes(a), "kind": "alarm"}
+        if clk.is_timer_ring(a.id):
+            info = self.timer_rings.get(a.id)
+            item["kind"] = "timer"
+            item["duration"] = info[0].duration if info else 0
+        return item
 
     def _nudge_state(self) -> dict | None:
         n = self.nudge

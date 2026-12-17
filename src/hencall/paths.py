@@ -32,6 +32,11 @@ def alarms_path() -> Path:
     return config_dir() / "alarms.json"
 
 
+def clocks_path() -> Path:
+    """Timers, the stopwatch, its history and the timer presets."""
+    return config_dir() / "clocks.json"
+
+
 def settings_path() -> Path:
     return config_dir() / "settings.json"
 

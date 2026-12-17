@@ -1,8 +1,10 @@
 --!nonstrict
 -- HenCall service (headless).
 --
---  * reads the daemon's state file about four times a second and publishes it as
---    noctalia.state "rv.data" (and "rv.alive" while the daemon process exists)
+--  * publishes the daemon's state as noctalia.state "rv.data" (and "rv.alive" while the daemon process
+--    exists). Nothing is polled: watch.py, a small helper started below, sleeps until the daemon writes
+--    its state file and then prints it, so a change shows up within a few milliseconds and an idle
+--    desktop costs nothing.
 --  * touches a heartbeat file so the daemon knows a popup front end is running; without
 --    it the daemon falls back to a notification with Stop / Snooze buttons
 --  * shows the alarm screen while alarms ring, and the reminder strip (with its click-through
@@ -14,14 +16,21 @@
 -- The alarm screen and the strip tell this service what was answered ("rv.dismissed"), so
 -- they disappear at once instead of waiting for the daemon's next state file.
 
-noctalia.setUpdateInterval(250)
+-- How often update() runs. Setting the interval restarts the timer, so it is only ever set when the mode changes.
+local IDLE_TICK_MS = 3000 -- the heartbeat and a check on the helper
+local PREVIEW_TICK_MS = 250 -- a preview ends by itself, and the tick is what notices
+local FAST_TICK_MS = 100 -- the beat the panel asks for while it shows a running stopwatch ("rv.fast", "rv.frame")
+local tickMs = IDLE_TICK_MS
+local fastUntil = 0
+noctalia.setUpdateInterval(tickMs)
 
 local DIR = (noctalia.getenv("XDG_RUNTIME_DIR") or "") .. "/hencall"
-local STATE_FILE = DIR .. "/state.json"
 local HEARTBEAT_FILE = DIR .. "/frontend"
-local HEARTBEAT_MS = 4000
+local HEARTBEAT_MS = 6000 -- the daemon wants one at least every 15 s
+local HELPER_SILENT_MS = 25000 -- the helper says something at least every 10 s; longer silence = it is gone
 
-local lastRaw = nil
+local lastLine = nil
+local lastHeard = 0
 local lastBeat = 0
 local alive = false
 local shownRing = nil -- what the alarm screen was opened for
@@ -34,6 +43,8 @@ noctalia.state.set("rv.alive", false)
 noctalia.state.set("rv.data", base)
 noctalia.state.set("rv.dismissed", "")
 noctalia.state.set("rv.preview", false)
+noctalia.state.set("rv.fast", 0)
+noctalia.state.set("rv.frame", 0)
 
 local function showRing(r)
   if r.dim then
@@ -128,6 +139,25 @@ local function previewMix()
     }
   end
 
+  if p.kind == "timer" then
+    local ring = s.ring_seconds or 20
+    if now >= p.started + ring then
+      noctalia.state.set("rv.preview", false)
+      return nil
+    end
+    local d = s.defaults or {}
+    local item = {
+      id = -1, label = "Tea", title = "Tea", time = noctalia.formatTime("%H:%M"), cause = "preview",
+      snooze_minutes = s.timer_extra_minutes or 1, kind = "timer", duration = 240,
+    }
+    return key, "ringing", {
+      id = item.id, label = item.label, title = item.title, time = item.time, cause = item.cause, kind = "timer",
+      duration = item.duration, snooze_minutes = item.snooze_minutes, items = { item }, many = false,
+      started = p.started, deadline = p.started + ring, ring_seconds = ring, popup = true, dim = d.dim ~= false,
+      dim_level = s.dim_level or 0.7, sound = false, preview = true,
+    }
+  end
+
   if p.kind == "alarm" then
     local ring = s.ring_seconds or 20
     if now >= p.started + ring then
@@ -164,9 +194,31 @@ local function publishData()
   noctalia.state.set("rv.data", mixed)
 end
 
+local function setTick()
+  local want = IDLE_TICK_MS
+  if noctalia.state.get("rv.preview") then
+    want = PREVIEW_TICK_MS
+  end
+  if fastUntil > noctalia.nowMs() then
+    want = FAST_TICK_MS
+  end
+  if want ~= tickMs then
+    tickMs = want
+    noctalia.setUpdateInterval(want)
+  end
+end
+
 noctalia.state.watch("rv.preview", function()
   publishData()
   syncPopup()
+  setTick()
+end)
+
+-- The panel asks for a fast beat while it shows a running stopwatch: until the moment it names, every tick
+-- publishes "rv.frame" (and nothing else), and the panel redraws on it. When the panel stops asking, it ends.
+noctalia.state.watch("rv.fast", function(until_ms)
+  fastUntil = tonumber(until_ms) or 0
+  setTick()
 end)
 
 noctalia.state.watch("rv.dismissed", function(key)
@@ -176,39 +228,61 @@ noctalia.state.watch("rv.dismissed", function(key)
   end
 end)
 
-function update()
-  local now = noctalia.nowMs()
-  if now - lastBeat >= HEARTBEAT_MS then
-    lastBeat = now
-    noctalia.mkdirAll(DIR)
-    noctalia.writeFile(HEARTBEAT_FILE, tostring(math.floor(now)))
+-- One line from watch.py: {"alive": bool, "state": {...}} when the daemon published something new or
+-- appeared or went away, {"hb": 1} now and then to show that the helper itself is still there.
+local function onLine(line)
+  lastHeard = noctalia.nowMs()
+  if line == lastLine then
+    return
   end
-
-  local raw = noctalia.readFile(STATE_FILE)
-  local data = nil
-  if raw ~= lastRaw then
-    lastRaw = raw
-    if raw ~= nil and raw ~= "" then
-      data = noctalia.json.decode(raw)
-    end
-    if data ~= nil then
-      data.alarms = data.alarms or {}
-      data.settings = data.settings or {}
-      base = data
-      publishData()
-    end
+  local msg = noctalia.json.decode(line)
+  if type(msg) ~= "table" or msg.hb ~= nil then
+    return
   end
-  if (previewMix()) ~= previewKey then -- a preview started, ended or was taken over
+  lastLine = line
+  local data = msg.state
+  if type(data) == "table" then
+    data.alarms = data.alarms or {}
+    data.settings = data.settings or {}
+    base = data
     publishData()
   end
-
-  local pid = base.pid
-  local nowAlive = raw ~= nil and pid ~= nil and noctalia.fileExists("/proc/" .. tostring(math.floor(pid)))
+  local nowAlive = msg.alive == true
   if nowAlive ~= alive then
     alive = nowAlive
     noctalia.state.set("rv.alive", alive)
   end
   syncPopup()
+end
+
+local function startHelper()
+  lastHeard = noctalia.nowMs()
+  noctalia.runStream("exec python3 -I '" .. noctalia.pluginDir() .. "/watch.py'", onLine)
+end
+startHelper()
+
+function update()
+  local now = noctalia.nowMs()
+  local fast = fastUntil > now
+  if fast then
+    noctalia.state.set("rv.frame", now)
+  end
+  if now - lastBeat >= HEARTBEAT_MS then
+    lastBeat = now
+    noctalia.mkdirAll(DIR)
+    noctalia.writeFile(HEARTBEAT_FILE, tostring(math.floor(now)))
+  end
+  if now - lastHeard >= HELPER_SILENT_MS then -- it died: start it again (it reports the current state first thing)
+    noctalia.log("hencall: the state helper went quiet, starting it again")
+    startHelper()
+  end
+  if not fast then -- during the fast beat nothing else changes: leave the rest to the slow ticks around it
+    if (previewMix()) ~= previewKey then -- a preview started, ended or was taken over
+      publishData()
+    end
+    syncPopup()
+  end
+  setTick()
 end
 
 function onExit()

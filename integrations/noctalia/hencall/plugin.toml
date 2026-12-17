@@ -4,12 +4,12 @@
 
 id           = "local/hencall"
 name         = "HenCall"
-version      = "0.2.0"
+version      = "0.3.0"
 plugin_api   = 43
 author       = "local"
 license      = "MIT"
 icon         = "alarm"
-description  = "Alarms and break reminders: bar button, panel, an alarm screen and a reminder strip that does not block."
+description  = "Alarms, timers, a stopwatch and break reminders: bar button, panel, an alarm screen and a reminder strip that does not block."
 dependencies = ["hencall"]
 
 # Mirrors the service's state to the other entries, keeps a heartbeat so the service knows a
@@ -18,13 +18,13 @@ dependencies = ["hencall"]
 id    = "service"
 entry = "service.luau"
 
-# The bar button: opens the panel. Right-click stops a ringing alarm.
+# The bar button: opens the panel, shows a running timer or the stopwatch. Right-click stops a ringing alarm.
 [[widget]]
 id              = "bar"
 entry           = "bar.luau"
 hover_highlight = false
 
-# Alarms and Reminders tabs, quick timers, the editors and settings.
+# Alarms, Reminders, Timers and Stopwatch tabs, the editors and settings.
 [[panel]]
 id               = "panel"
 entry            = "panel.luau"

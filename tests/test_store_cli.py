@@ -137,15 +137,11 @@ class CliTests(CliCase):
         self.assertEqual(a[4].month_day, 15)
         self.assertEqual(a[5].dates, ["2099-01-01", "2099-02-01"])
 
-    def test_timer(self):
-        code, out, _ = self.run_cli("add", "25m", "Tea")
-        self.assertEqual(code, 0)
-        a = self.alarms()[0]
-        self.assertTrue(a.timer)
-        self.assertEqual(a.label, "Tea")
-        self.assertIn("Timer 1 set", out)
-        self.run_cli("add", "90s")
-        self.assertEqual(self.alarms()[1].label, "Timer 1m30s")
+    def test_a_timer_needs_the_service(self):
+        code, _, err = self.run_cli("add", "25m", "Tea")  # a timer is started by the service, which is not running here
+        self.assertEqual(code, 2)
+        self.assertIn("not running", err)
+        self.assertEqual(self.alarms(), [])  # and it never becomes an alarm record
 
     def test_timer_cannot_repeat(self):
         code, _, err = self.run_cli("add", "25m", "--daily")

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Iterator
 
 from . import paths
+from .clocks import Clocks
 from .model import Alarm
 
 DEFAULT_SETTINGS: dict = {
@@ -25,6 +26,7 @@ DEFAULT_SETTINGS: dict = {
     "sound_file": "",  # "" = the bundled sound
     "sound_enabled": True,  # master switch for all alarm sound
     "notifications_enabled": True,  # master switch for all alarm notifications
+    "timer_extra_minutes": 1,  # the "+ N min" button on a timer that has rung
     "countdown": True,  # bar button: count the last 59 seconds before any alarm, snooze, timer or reminder
     "break_minutes": 5,  # reminders start over after this long away from the screen
     "reminder_seconds": 30,  # how long the reminder strip counts down before it closes itself
@@ -48,6 +50,7 @@ GLASS_LOOKS = ("clear", "balanced", "solid")
 _RANGES = {
     "ring_seconds": (1, 600),
     "snooze_minutes": (1, 120),
+    "timer_extra_minutes": (1, 60),
     "grace_minutes": (0, 240),
     "dim_level": (0.0, 0.95),
     "volume": (0.0, 1.0),
@@ -201,3 +204,31 @@ class Store:
         before = len(self.alarms)
         self.alarms = [a for a in self.alarms if a.id != alarm_id]
         return len(self.alarms) != before
+
+
+class ClockStore:
+    """`clocks.json`: the timers, the stopwatch, its history and the presets. Only the service writes it (it is the
+    one owner of every clock); the command line reads it to answer `timer list` while the service is down."""
+
+    def __init__(self, path: Path | None = None):
+        self.path = path or paths.clocks_path()
+        self.problem = ""  # set when the file could not be read and was set aside
+
+    def load(self, set_aside: bool = True) -> Clocks:
+        """The saved clocks. A file that cannot be read must not keep the service from starting: it is set aside
+        (`set_aside`; the command line only looks, and leaves it) and the clocks start empty."""
+        try:
+            return Clocks.from_dict(_read_json(self.path))
+        except ValueError as err:
+            aside = self.path.with_name(self.path.name + ".broken")
+            if set_aside:
+                try:
+                    os.replace(self.path, aside)
+                except OSError:
+                    pass
+            self.problem = f"{err} Set aside as {aside}; starting with no timers."
+            return Clocks()
+
+    def save(self, clocks: Clocks) -> None:
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _write_atomic(self.path, clocks.to_dict())

@@ -52,6 +52,7 @@ window.hen.veil { background-color: rgba(0, 0, 0, $strip_dim); }
 .title { font-size: 19px; color: #a9b0b8; }
 .bigtime, .rowtime, .secs { font-family: "JetBrainsMono Nerd Font", monospace; font-weight: bold; color: #a9c7ea; }
 .bigtime { font-size: 92px; }
+.bigword { font-size: 60px; font-weight: bold; color: #a9c7ea; }
 .rowtime { font-size: 28px; }
 .secs { font-size: 12px; }
 .name, .item { font-size: 15px; }
@@ -73,6 +74,12 @@ window.hen.veil { background-color: rgba(0, 0, 0, $strip_dim); }
                              background-color: #a9c7ea; }
 .card.strip progressbar trough, .card.strip progressbar progress { min-height: 3px; border-radius: 0; }
 """)
+
+
+def _more_text(item: dict) -> str:
+    """The second button of the alarm screen: Snooze for an alarm, more time for a timer that ended."""
+    n = item["snooze_minutes"]
+    return f"+{n} min" if item.get("kind") == "timer" else f"Snooze {n} min"
 
 
 def box(*children, vertical=False, spacing=0, classes=()):
@@ -245,8 +252,7 @@ class Ui:
                 rows.append(box(
                     label(item["time"], "rowtime"),
                     label(item["title"], "name", left=True, wrap=22, grow=True),
-                    button(f"Snooze {item['snooze_minutes']} min",
-                           lambda i=item["id"]: self.send("snooze", id=i)),
+                    button(_more_text(item), lambda i=item["id"]: self.send("snooze", id=i)),
                     button("Stop", lambda i=item["id"]: self.send("stop", id=i), "soft"),
                     spacing=16, classes=("row",)))
             middle = rows
@@ -257,11 +263,10 @@ class Ui:
                 middle.set_child(rows)
         else:
             title = items[0]["title"]
-            middle = label(items[0]["time"], "bigtime")
+            middle = label("Time's up", "bigword") if items[0].get("kind") == "timer" else label(items[0]["time"], "bigtime")
         bar, hint = Gtk.ProgressBar(), label("", "hint")
         self.countdowns.append(("ring", bar, hint))
-        snooze = button("Snooze all" if many else f"Snooze {items[0]['snooze_minutes']} min",
-                        lambda: self.send("snooze"), "soft", "big")
+        snooze = button("Snooze all" if many else _more_text(items[0]), lambda: self.send("snooze"), "soft", "big")
         stop = button("Stop all" if many else "Stop", lambda: self.send("stop"), "primary", "big")
         actions = box(snooze, stop, spacing=12)
         actions.set_homogeneous(True)

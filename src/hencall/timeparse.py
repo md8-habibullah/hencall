@@ -32,6 +32,33 @@ def parse_duration(text: str) -> int | None:
     return total if total > 0 else None
 
 
+MAX_SPAN = 100 * 3600 - 1  # 99:59:59
+
+
+def parse_span(text: str) -> int:
+    """A length of time for a timer, in seconds: '25m', '1h30m', '90s', '5:00' (minutes and seconds),
+    '1:30:00' (hours, minutes, seconds) or a bare '10' (minutes). 1 second to 99:59:59."""
+    t = re.sub(r"\s+", "", str(text).lower())
+    bad = ValueError(f"'{text}' is not a length of time. Write it like 25m, 1h30m, 90s, 5:00 or 1:30:00.")
+    if re.fullmatch(r"\d+(?::\d{1,2}){1,2}", t):
+        parts = [int(p) for p in t.split(":")]
+        if len(parts) == 2:
+            parts = [0] + parts
+        h, m, s = parts
+        if m > 59 or s > 59:
+            raise bad
+        seconds: int | None = h * 3600 + m * 60 + s
+    elif t.isdigit():
+        seconds = int(t) * 60
+    else:
+        seconds = parse_duration(t)
+    if seconds is None or seconds < 1:
+        raise bad
+    if seconds > MAX_SPAN:
+        raise ValueError("A timer can run for 99 hours 59 minutes 59 seconds at most.")
+    return seconds
+
+
 def parse_interval(text: str) -> int:
     """'30m', '1h', '90m', '1h30m', or a bare '45' (minutes) -> whole minutes, 1 to 1440."""
     t = re.sub(r"\s+", "", str(text).lower())

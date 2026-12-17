@@ -71,3 +71,23 @@ class MonthAndDateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ParseSpanTests(unittest.TestCase):
+    def test_every_way_to_write_a_length(self):
+        from hencall.timeparse import parse_span
+        cases = {"25m": 1500, "1h30m": 5400, "90s": 90, "1h": 3600, "5:00": 300, "0:30": 30, "1:30:00": 5400,
+                 "10": 600, " 2 h ": 7200, "2H15M": 8100, "99:59:59": 359999}
+        for text, seconds in cases.items():
+            self.assertEqual(parse_span(text), seconds, text)
+
+    def test_what_is_not_a_length(self):
+        from hencall.timeparse import parse_span
+        for text in ("", "0", "0s", "0:00", "abc", "1:75", "1:2:3:4", "-5m", "5x", "1.5h"):
+            with self.assertRaises(ValueError, msg=text):
+                parse_span(text)
+
+    def test_the_longest_length(self):
+        from hencall.timeparse import parse_span
+        with self.assertRaisesRegex(ValueError, "99 hours"):
+            parse_span("100:00:00")

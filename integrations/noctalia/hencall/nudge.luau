@@ -49,9 +49,9 @@ local function answer(nudge, command, minutes)
   end
   local id = tostring(first.id)
   if command == "snooze" then
-    noctalia.runAsync({ HENCALL, "snooze", tostring(minutes), "--id", id })
+    noctalia.runAsync({ HENCALL, "--quick", "snooze", tostring(minutes), "--id", id })
   else
-    noctalia.runAsync({ HENCALL, "stop", id })
+    noctalia.runAsync({ HENCALL, "--quick", "stop", id })
   end
 end
 

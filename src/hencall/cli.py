@@ -4,22 +4,27 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import os
 import shutil
+import subprocess
 import sys
 import time
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime
 
-from . import __version__, daemon, effects, fmt, paths
+from . import __version__, clocks, daemon, effects, fmt, paths
 from .care import BEDTIME, BEDTIME_LABEL, care_set
 from .idle import IdleWatcher
 from .model import Alarm, describe, span_text
 from .schedule import next_fire, resolve_once_date
-from .store import DEFAULT_SETTINGS, Store, normalize_settings
-from .timeparse import (parse_clock, parse_dates, parse_days, parse_interval, parse_month_day, parse_when)
+from .store import DEFAULT_SETTINGS, ClockStore, Store, normalize_settings
+from .timeparse import (parse_clock, parse_dates, parse_days, parse_interval, parse_month_day, parse_span,
+                        parse_when)
 
 SUBCOMMANDS = {"add", "edit", "list", "ls", "rm", "remove", "on", "off", "next", "stop", "snooze",
-               "test", "settings", "status", "presence", "doctor", "daemon", "ui", "version", "care"}
+               "test", "settings", "status", "presence", "doctor", "daemon", "ui", "version", "care",
+               "timer", "timers", "stopwatch", "sw", "update"}
 
 
 class UserError(Exception):
@@ -65,6 +70,68 @@ def _add_option_flags(p: argparse.ArgumentParser) -> None:
     g.add_argument("--sound-file", metavar="PATH", help="play this sound file ('' = use the default sound)")
 
 
+def _add_clock_parsers(sub) -> None:
+    """`hencall timer ...` and `hencall stopwatch ...`."""
+    tm = sub.add_parser("timer", aliases=["timers"], help="timers: several at once; pause, add time, repeat",
+                        description="Count down from a length of time: 25m, 1h30m, 90s, 5:00, 1:30:00 or a bare 10 "
+                                    "(minutes). Any number can run side by side. No action: list them.")
+    tm.set_defaults(timer_cmd=None)
+    t = tm.add_subparsers(dest="timer_cmd", metavar="action")
+    st = t.add_parser("start", help="start a timer now")
+    st.add_argument("span", metavar="TIME", help="how long: 25m, 1h30m, 90s, 5:00")
+    st.add_argument("label", nargs="*", help="what it is for")
+    st.add_argument("--label", dest="label_opt", metavar="TEXT", help="the label as one option (safe for scripts)")
+    st.add_argument("--cycles", metavar="N", help="run N times in a row, ringing each time ('forever' = until deleted)")
+    for name, text in (("sound", "play the alarm sound"), ("notify", "show a notification"),
+                       ("popup", "show the popup"), ("dim", "dim the screen behind the popup")):
+        st.add_argument(f"--{name}", action=argparse.BooleanOptionalAction, default=None, help=text)
+    ls = t.add_parser("list", aliases=["ls"], help="show the timers")
+    ls.add_argument("--json", action="store_true", help="machine-readable output")
+    for name, text in (("pause", "pause timers (none named: every running one)"),
+                       ("resume", "resume paused timers (none named: every paused one)"),
+                       ("restart", "start timers over from their full length (none named: all)")):
+        c = t.add_parser(name, help=text)
+        c.add_argument("ids", type=int, nargs="*", metavar="ID")
+    rm = t.add_parser("rm", aliases=["remove", "delete"], help="delete timers")
+    rm.add_argument("ids", type=int, nargs="+", metavar="ID")
+    for name, text in (("add", "add time to a timer"), ("sub", "take time off a timer")):
+        c = t.add_parser(name, help=text)
+        c.add_argument("id", type=int)
+        c.add_argument("span", metavar="TIME", help="25m, 90s, 5:00")
+    rn = t.add_parser("rename", help="change a timer's label")
+    rn.add_argument("id", type=int)
+    rn.add_argument("label", nargs="+")
+    pr = t.add_parser("preset", aliases=["presets"], help="one-tap timers for the panel: list, add, rm")
+    ps = pr.add_subparsers(dest="preset_cmd", metavar="action")
+    pr.set_defaults(preset_cmd=None)
+    pa = ps.add_parser("add", help="save a timer as a preset")
+    pa.add_argument("span", metavar="TIME")
+    pa.add_argument("label", nargs="*")
+    pa.add_argument("--label", dest="label_opt", metavar="TEXT", help="the label as one option (safe for scripts)")
+    pa.add_argument("--cycles", metavar="N")
+    pd = ps.add_parser("rm", aliases=["remove"], help="delete a preset (its number from the list)")
+    pd.add_argument("number", type=int)
+    ps.add_parser("list", help="show the presets")
+
+    sw = sub.add_parser("stopwatch", aliases=["sw"], help="stopwatch with laps",
+                        description="One stopwatch that keeps counting if the service restarts. No action: show it.")
+    sw.set_defaults(sw_cmd=None)
+    w = sw.add_subparsers(dest="sw_cmd", metavar="action")
+    for name, text in (("start", "start, or carry on after a pause"), ("pause", "pause"),
+                       ("resume", "carry on after a pause"), ("toggle", "start or pause (for a key binding)"),
+                       ("lap", "mark a lap"), ("reset", "stop and clear (a run is kept in the history)")):
+        c = w.add_parser(name, help=text)
+        c.add_argument("--at", type=float, help=argparse.SUPPRESS)  # the moment a button was pressed, epoch seconds
+    w.add_parser("status", help="show the stopwatch")
+    lp = w.add_parser("laps", help="list the laps of this run")
+    lp.add_argument("--csv", action="store_true")
+    lp.add_argument("--json", action="store_true")
+    lp.add_argument("--copy", action="store_true", help="put the laps on the clipboard (tab separated, for a sheet)")
+    hi = w.add_parser("history", help="the last runs that were reset")
+    hi.add_argument("--json", action="store_true")
+    w.add_parser("clear-history", help="forget the past runs")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="hencall", description="Alarms, timers and break reminders for the Linux desktop.",
@@ -106,6 +173,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"when the before-sleep one comes (default {BEDTIME}; 'off' = leave it out)")
     c.add_argument("--remove", action="store_true", help="delete the ones this command added")
 
+    _add_clock_parsers(sub)
+
     sub.add_parser("next", help="print the next alarm (for scripts and status bars)")
     st = sub.add_parser("stop", help="stop what is ringing, or close the reminder strip")
     st.add_argument("id", type=int, nargs="?", help="only this one, when several alarms ring (default: all)")
@@ -131,6 +200,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("daemon", help="run the background service in the foreground")
     s = sub.add_parser("ui", help="draw the built-in popup and strip (the service starts this by itself)")
     s.add_argument("--check", action="store_true", help="only say whether it can run here (exit status)")
+    u = sub.add_parser("update", help="get the latest HenCall from GitHub (only when you run this)")
+    u.add_argument("--check", action="store_true", help="only say whether there is a newer version")
     sub.add_parser("version", help="print the version")
     return p
 
@@ -159,10 +230,48 @@ def _need_daemon(cmd: str, **args) -> dict:
     return reply
 
 
-def _duration_label(seconds: int) -> str:
-    h, rem = divmod(seconds, 3600)
-    m, s = divmod(rem, 60)
-    return "Timer " + "".join(f"{v}{u}" for v, u in ((h, "h"), (m, "m"), (s, "s")) if v)
+def _parse_cycles(text: str | None) -> int:
+    """'3' -> 3; 'forever' (or 0) -> 0, which means no end."""
+    if text is None:
+        return 1
+    t = text.strip().lower()
+    if t in ("forever", "always", "inf", "infinite", "endless", "0"):
+        return 0
+    if not t.isdigit() or not 1 <= int(t) <= clocks.MAX_CYCLES:
+        raise UserError(f"Cycles are 1 to {clocks.MAX_CYCLES}, or 'forever'.")
+    return int(t)
+
+
+def _span(text: str) -> int:
+    try:
+        return parse_span(text)
+    except ValueError as err:
+        raise UserError(str(err)) from None
+
+
+def _add_timer(args: argparse.Namespace, seconds: int, label: str) -> int:
+    """`alarm 25m Tea`: a timer, started by the service."""
+    if any((args.daily, args.weekdays, args.weekends, args.days, args.monthly, args.date,
+            args.every, args.until, args.sitting, args.then)) or args.repeat not in (None, "once"):
+        raise UserError("A timer rings once. Give a clock time (like 06:30) to repeat it, "
+                        "or use: hencall timer start 25m --cycles 4")
+    if args.gentle:
+        raise UserError("A timer rings. 'Gentle' is for reminders and clock times.")
+    own = [name for name, on in (("--skip-if-away", args.skip_if_away is not None),
+                                 ("--snooze", args.snooze is not None), ("--sound-file", args.sound_file is not None)) if on]
+    if own:
+        raise UserError(f"{' '.join(own)} is for alarms. A timer has the settings 'sound', 'notify', 'popup' and 'dim'.")
+    return _start_timer(seconds, label, 1, args)
+
+
+def _start_timer(seconds: int, label: str, cycles: int, args: argparse.Namespace) -> int:
+    reply = _need_daemon("timer", op="start", seconds=seconds, label=label, cycles=cycles,
+                         **{k: getattr(args, k) for k in ("sound", "notify", "popup", "dim")})
+    t = reply["timer"]
+    more = "" if cycles == 1 else f", {cycles} times" if cycles else ", until you delete it"
+    print(f"Timer {t['id']} set: {t['title']}, ends {fmt.when(t['ends_at'], time.time())} "
+          f"(in {fmt.delta(t['left'])}){more}")
+    return 0
 
 
 def _interval_fields(args: argparse.Namespace, current: Alarm | None, until_default: str) -> dict:
@@ -340,21 +449,15 @@ def cmd_add(args: argparse.Namespace) -> int:
         args.when = now.strftime("%H:%M:%S")
     kind, value = parse_when(args.when)
     label = (args.label_opt if args.label_opt is not None else " ".join(words)).strip()
+    if kind == "duration":
+        return _add_timer(args, int(value), label)
     store = Store()
     with store.transaction():
         d = store.settings["defaults"]
-        if kind == "duration":
-            if any((args.daily, args.weekdays, args.weekends, args.days, args.monthly, args.date,
-                    args.every, args.until, args.sitting, args.then)) or args.repeat not in (None, "once"):
-                raise UserError("A timer rings once. Give a clock time (like 06:30) to repeat it.")
-            target = now + timedelta(seconds=int(value))
-            alarm = Alarm(id=0, time=target.strftime("%H:%M:%S"), label=label or _duration_label(int(value)),
-                          repeat="once", dates=[target.date().isoformat()], timer=True)
-        else:
-            time_str = str(value)
-            alarm = Alarm(id=0, time=time_str, label=label)
-            for k, v in _schedule_from_flags(args, time_str, now, until_default="" if start_now else "23:59").items():
-                setattr(alarm, k, v)
+        time_str = str(value)
+        alarm = Alarm(id=0, time=time_str, label=label)
+        for k, v in _schedule_from_flags(args, time_str, now, until_default="" if start_now else "23:59").items():
+            setattr(alarm, k, v)
         alarm.sound, alarm.notify, alarm.popup, alarm.dim = d["sound"], d["notify"], d["popup"], d["dim"]
         alarm.gentle = bool(args.gentle)
         if alarm.is_reminder():  # a nudge, not an alarm: no bell; its dim is light and blocks nothing (gentle: none)
@@ -378,6 +481,196 @@ def cmd_add(args: argparse.Namespace) -> int:
     if not daemon.is_running():
         print("Note: the background service is not running, so nothing will ring yet. "
               "Start it with: systemctl --user start hencall", file=sys.stderr)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# timers and the stopwatch
+# ---------------------------------------------------------------------------
+def _saved_clocks() -> clocks.Clocks:
+    """What is saved on disk (the service writes it after every change). Reading needs no running service."""
+    store = ClockStore()
+    book = store.load(set_aside=False)
+    if store.problem:
+        raise UserError(store.problem.replace("Set aside as", "Move it away:").replace("; starting with no timers.", "."))
+    return book
+
+
+def _cycle_text(t: dict) -> str:
+    if t["cycles"] == 1:
+        return "-"
+    return f"{t['run']} of {t['cycles']}" if t["cycles"] else f"{t['run']}, no end"
+
+
+def cmd_timer(args: argparse.Namespace) -> int:
+    action = args.timer_cmd or "list"
+    if action in ("list", "ls"):
+        return _timer_list(args)
+    if action == "start":
+        label = (args.label_opt if args.label_opt is not None else " ".join(args.label)).strip()
+        return _start_timer(_span(args.span), label, _parse_cycles(args.cycles), args)
+    if action in ("pause", "resume", "restart"):
+        reply = _need_daemon("timer", op=action, ids=args.ids or None)
+        changed = reply["changed"]
+        word = {"pause": "Paused", "resume": "Resumed", "restart": "Restarted"}[action]
+        if changed:
+            print(f"{word} timer{'s' if len(changed) > 1 else ''} {', '.join(map(str, changed))}.")
+        else:
+            print({"pause": "No timer was running.", "resume": "No timer was paused.",
+                   "restart": "There is no timer."}[action] if not args.ids else
+                  f"Nothing to do: timer {', '.join(map(str, args.ids))} is already {'paused' if action == 'pause' else 'running'}.")
+        return 0
+    if action in ("rm", "remove", "delete"):
+        _need_daemon("timer", op="rm", ids=args.ids)
+        for i in dict.fromkeys(args.ids):
+            print(f"Deleted timer {i}")
+        return 0
+    if action in ("add", "sub"):
+        seconds = _span(args.span) * (1 if action == "add" else -1)
+        _need_daemon("timer", op="add", ids=[args.id], seconds=seconds)
+        t = next(x for x in _need_daemon("status")["state"]["timers"] if x["id"] == args.id)
+        print(f"Timer {args.id}: {'added' if seconds > 0 else 'took off'} {fmt.span(abs(seconds))}, "
+              f"{fmt.clock(math.ceil(t['left']))} left")
+        return 0
+    if action == "rename":
+        _need_daemon("timer", op="rename", ids=[args.id], label=" ".join(args.label))
+        print(f"Timer {args.id} is now called {' '.join(args.label).strip()}")
+        return 0
+    if action in ("preset", "presets"):
+        return _preset(args)
+    raise UserError(f"Unknown timer action '{action}'.")
+
+
+def _timer_list(args: argparse.Namespace) -> int:
+    book, now = _saved_clocks(), time.time()
+    views = book.timer_views(now)
+    if getattr(args, "json", False):
+        print(json.dumps(views, indent=2))
+        return 0
+    if not views:
+        print("No timers. Start one: hencall timer start 25m Tea")
+        return 0
+    rows = []
+    for v in views:
+        ends = fmt.when(v["ends_at"], now) if v["state"] == "running" else "paused"
+        rows.append((str(v["id"]), fmt.clock(math.ceil(v["left"])), fmt.span(v["duration"]), v["title"], v["state"],
+                     _cycle_text(v), ends))
+    _print_table(rows, ("ID", "Left", "Length", "Label", "State", "Run", "Ends"))
+    return 0
+
+
+def _preset(args: argparse.Namespace) -> int:
+    action = args.preset_cmd or "list"
+    if action == "add":
+        label = (args.label_opt if args.label_opt is not None else " ".join(args.label)).strip()
+        reply = _need_daemon("preset", op="add", seconds=_span(args.span), label=label, cycles=_parse_cycles(args.cycles))
+        p = reply["preset"]
+        print(f"Saved preset: {_preset_text(p)}")
+        return 0
+    if action in ("rm", "remove"):
+        reply = _need_daemon("preset", op="rm", number=args.number)
+        print(f"Deleted preset {args.number}: {_preset_text(reply['preset'])}")
+        return 0
+    book = _saved_clocks()
+    if not book.presets:
+        print("No presets. Save one: hencall timer preset add 45m Tea")
+    for n, p in enumerate(book.presets, 1):
+        print(f"{n}  {_preset_text(p)}")
+    return 0
+
+
+def _preset_text(p: dict) -> str:
+    more = "" if p["cycles"] == 1 else f", {p['cycles']} times" if p["cycles"] else ", no end"
+    return f"{p['label'] + ': ' if p['label'] else ''}{fmt.span(p['seconds'])}{more}"
+
+
+def cmd_stopwatch(args: argparse.Namespace) -> int:
+    action = args.sw_cmd or "status"
+    if action in ("start", "pause", "resume", "toggle", "lap", "reset"):
+        reply = _need_daemon("stopwatch", op=action, at=args.at)
+        view = reply["stopwatch"]
+        if action == "lap":
+            lap = reply["lap"]
+            print(f"Lap {lap['n']}: {fmt.clock(lap['split'], True)}  (total {fmt.clock(lap['total'], True)})")
+        elif not reply["changed"]:
+            print({"start": "The stopwatch is already running.", "pause": "The stopwatch is not running.",
+                   "reset": "The stopwatch is already at zero."}.get(action, "No change."))
+        else:
+            print(_sw_line(view))
+        return 0
+    if action == "clear-history":
+        reply = _need_daemon("stopwatch", op="clear_history")
+        print("Forgot the past runs." if reply["changed"] else "There were no past runs.")
+        return 0
+    book, now = _saved_clocks(), time.time()
+    if action == "history":
+        runs = book.history_views()
+        if getattr(args, "json", False):
+            print(json.dumps(runs, indent=2))
+        elif not runs:
+            print("No past runs yet. A run is kept when you reset the stopwatch.")
+        else:
+            _print_table([(datetime.fromtimestamp(r["ended"]).strftime("%a %d %b %H:%M"), fmt.clock(r["elapsed"], True),
+                           f"{len(r['laps'])} lap{'s' if len(r['laps']) != 1 else ''}") for r in runs],
+                         ("Ended", "Time", "Laps"))
+        return 0
+    view = book.stopwatch_view(now)
+    if action == "laps":
+        return _print_laps(view, args)
+    print(_sw_line(view))
+    _print_lap_summary(view)
+    return 0
+
+
+def _sw_line(view: dict) -> str:
+    state = {"idle": "Stopwatch at zero", "running": "Stopwatch running", "paused": "Stopwatch paused"}[view["state"]]
+    return state if view["state"] == "idle" else f"{state}: {fmt.clock(view['elapsed'], True)}"
+
+
+def _print_lap_summary(view: dict) -> None:
+    laps = view["laps"]
+    if not laps:
+        return
+    best = next((r for r in laps if r["best"]), None)
+    worst = next((r for r in laps if r["worst"]), None)
+    line = f"{len(laps)} lap{'s' if len(laps) != 1 else ''}"
+    if best and worst:
+        line += f", fastest {fmt.clock(best['split'], True)} (lap {best['n']}), slowest {fmt.clock(worst['split'], True)} (lap {worst['n']})"
+    print(line + f", average {fmt.clock(view['average'], True)}")
+
+
+def _copy_to_clipboard(text: str, done: str) -> int:
+    tool = shutil.which("wl-copy")
+    if tool is None:
+        raise UserError("Copying needs wl-copy (the wl-clipboard package).")
+    try:
+        subprocess.run([tool], input=text.encode(), check=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        raise UserError("wl-copy did not work here (is this a Wayland session?).") from None
+    print(done)
+    return 0
+
+
+def _print_laps(view: dict, args: argparse.Namespace) -> int:
+    laps = view["laps"]
+    if args.copy:
+        if not laps:
+            raise UserError("There are no laps to copy.")
+        text = "Lap\tSplit\tTotal\n" + "\n".join(
+            f"{r['n']}\t{fmt.clock(r['split'], True)}\t{fmt.clock(r['total'], True)}" for r in laps) + "\n"
+        return _copy_to_clipboard(text, f"Copied {len(laps)} lap{'s' if len(laps) != 1 else ''}.")
+    if args.json:
+        print(json.dumps(laps, indent=2))
+    elif args.csv:
+        print("lap,split_seconds,total_seconds")
+        for r in laps:
+            print(f"{r['n']},{r['split']:.3f},{r['total']:.3f}")
+    elif not laps:
+        print("No laps yet." if view["state"] != "idle" else "The stopwatch is at zero.")
+    else:
+        _print_table([(str(r["n"]), fmt.clock(r["split"], True), fmt.clock(r["total"], True),
+                       "fastest" if r["best"] else "slowest" if r["worst"] else "") for r in reversed(laps)],
+                     ("Lap", "Split", "Total", ""))
     return 0
 
 
@@ -646,6 +939,14 @@ def cmd_status(_: argparse.Namespace) -> int:
     reminders = [a for a in st["alarms"] if a["repeat"] == "every" or a.get("gentle")]
     print(f"Alarms: {len(st['alarms']) - len(reminders)}")
     print(f"Reminders: {sum(1 for a in reminders if a['enabled'])} on, {len(reminders)} in all")
+    timers = st.get("timers", [])
+    if timers:
+        running = [t for t in timers if t["state"] == "running"]
+        soonest = f", the next ends in {fmt.delta(min(t['ends_at'] for t in running) - time.time())}" if running else ""
+        print(f"Timers: {len(running)} running, {len(timers) - len(running)} paused{soonest}")
+    sw = st.get("stopwatch") or {}
+    if sw.get("state") in ("running", "paused"):
+        print(f"Stopwatch: {sw['state']}, {fmt.clock(sw['base'] + (time.time() - sw['started_at'] if sw['state'] == 'running' else 0), True)}")
     screen = st.get("screen", {})
     if screen.get("counting"):
         print(f"At the screen for {fmt.delta(screen['since_break'])} since your last break"
@@ -668,6 +969,22 @@ def service_sees_display() -> bool:
         return bool(daemon.request("ping", timeout=1.0).get("display", True))
     except ConnectionError:
         return True  # not running: that is reported on its own line
+
+
+def _plugin_helper_running(proc: str = "/proc") -> bool:
+    """Is the Noctalia plugin's watch.py helper alive? Looks at the command lines of this user's processes."""
+    try:
+        entries = [e for e in os.listdir(proc) if e.isdigit()]
+    except OSError:
+        return False
+    for entry in entries:
+        try:
+            with open(os.path.join(proc, entry, "cmdline"), "rb") as handle:
+                if b"hencall/watch.py" in handle.read():
+                    return True
+        except OSError:
+            continue
+    return False
 
 
 def cmd_doctor(_: argparse.Namespace) -> int:
@@ -698,6 +1015,11 @@ def cmd_doctor(_: argparse.Namespace) -> int:
     if front == "built in (GTK)" and not service_sees_display():
         front, why = None, "the service cannot see your Wayland session (see README, \"Without Noctalia\")"
     line(front is not None, "popup and reminder strip", front or why, needed=False)
+    if front == "the Noctalia plugin":
+        helper = _plugin_helper_running()
+        line(helper, "plugin state helper", "running (tells the bar and panel at once when something changes)" if helper
+             else "not running, so the bar and panel do not update. Reload the plugin: noctalia msg plugins disable "
+                  "local/hencall; noctalia msg plugins enable local/hencall", needed=False)
     here = effects.away_reason()
     line(True, "presence check", "you are here" if here is None else f"away ({here}); reminders are paused")
     watcher = IdleWatcher.connect(60)
@@ -710,6 +1032,10 @@ def cmd_doctor(_: argparse.Namespace) -> int:
         line(True, "alarm file", f"{paths.alarms_path()} ({n} alarms)")
     except ValueError as err:
         line(False, "alarm file", str(err))
+    clock_store = ClockStore()
+    book = clock_store.load(set_aside=False)
+    line(not clock_store.problem, "timers file", clock_store.problem or
+         f"{paths.clocks_path()} ({len(book.timers)} timers, stopwatch {book.stopwatch.state})")
     print("All good." if not bad else f"{bad} problem(s) found.")
     return 1 if bad else 0
 
@@ -725,6 +1051,11 @@ def cmd_ui(args: argparse.Namespace) -> int:
 
 def cmd_daemon(_: argparse.Namespace) -> int:
     return daemon.main()
+
+
+def cmd_update(args: argparse.Namespace) -> int:
+    from . import update   # only loaded when asked: the only code here that reaches GitHub (through git)
+    return update.main(check=args.check)
 
 
 # ---------------------------------------------------------------------------
@@ -744,8 +1075,11 @@ def main(argv: list[str] | None = None) -> int:
             "test": cmd_test, "settings": cmd_settings, "status": cmd_status, "presence": cmd_presence,
             "doctor": cmd_doctor,
             "care": cmd_care,
+            "timer": cmd_timer, "timers": cmd_timer,
+            "stopwatch": cmd_stopwatch, "sw": cmd_stopwatch,
             "daemon": cmd_daemon,
             "ui": cmd_ui,
+            "update": cmd_update,
         }
         if args.cmd == "on":
             return cmd_onoff(args, True)

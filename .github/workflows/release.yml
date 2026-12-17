@@ -1,0 +1,28 @@
+name: release
+
+# Push a tag such as v0.3.0 and this publishes the release, with that version's notes from CHANGELOG.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag must match the version in the code
+        run: |
+          version="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/hencall/__init__.py)"
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME but the code says $version"; exit 1; }
+      - name: Notes from the changelog
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '$0 == "## " v {found = 1; next} /^## / {found = 0} found' CHANGELOG.md > notes.md
+          test -s notes.md || { echo "no section '## $version' in CHANGELOG.md"; exit 1; }
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --title "HenCall ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag

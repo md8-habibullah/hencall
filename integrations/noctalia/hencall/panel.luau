@@ -1,5 +1,5 @@
 --!nonstrict
--- HenCall panel: the Alarms and Reminders tabs, quick timers, the two editors and the settings.
+-- HenCall panel: the Alarms, Reminders, Timers and Stopwatch tabs, the editors and the settings.
 --
 -- Everything shown comes from the daemon's state ("rv.data"); every change is made by running
 -- the `hencall` command, so the panel, the terminal and the popup always agree.
@@ -23,9 +23,12 @@ local REMINDERS = {
   { text = "Walk (2 h)", label = "Stand up and walk around", every = "2h" },
 }
 
-local view = "list" -- list | edit | settings
-local tab = "alarms" -- alarms | reminders
+local view = "list" -- list | edit | timer | settings
+local tab = "alarms" -- alarms | reminders | timers | stopwatch
 local form = nil
+local quick = "" -- what is typed in the "length" box on the Timers tab
+local presetEdit = false -- the preset chips show a cross and delete when pressed
+local LAP_ROWS = 60 -- laps drawn at most (a stopwatch can hold 999)
 local message = nil -- { text = "...", kind = "error" | "info" }
 local confirmDelete = nil
 local epoch = 0 -- changing it recreates the text inputs (used to reset them)
@@ -48,8 +51,10 @@ local function trim(s)
   return (string.gsub(string.gsub(s or "", "^%s+", ""), "%s+$", ""))
 end
 
+-- Every command goes the quick way ("--quick": straight to the service in about 20 ms instead of 60). The few
+-- it does not know (start a timer, settings, laps ...) are handed on to the normal command line unchanged.
 local function run(args, done)
-  local argv = { HENCALL }
+  local argv = { HENCALL, "--quick" }
   for _, a in ipairs(args) do
     table.insert(argv, a)
   end
@@ -125,6 +130,37 @@ local function gap(seconds)
     return m == 0 and (h .. " h") or (h .. " h " .. m .. " min")
   end
   return (h // 24) .. " d " .. (h % 24) .. " h"
+end
+
+local function nowSec()
+  return noctalia.nowMs() / 1000
+end
+
+-- 65 -> "01:05", 3725 -> "1:02:05"; `decimals` 2 (or true) adds hundredths "01:05.25", 1 adds tenths "01:05.2".
+-- Rounds down, like a stopwatch.
+local function clockText(seconds, decimals)
+  seconds = math.max(0, seconds or 0)
+  local whole = math.floor(seconds)
+  local h = whole // 3600
+  local m = (whole % 3600) // 60
+  local s = whole % 60
+  local text = h > 0 and string.format("%d:%02d:%02d", h, m, s) or string.format("%02d:%02d", m, s)
+  if decimals == 1 then
+    text = text .. string.format(".%d", math.floor((seconds - whole) * 10))
+  elseif decimals then
+    text = text .. string.format(".%02d", math.floor((seconds - whole) * 100))
+  end
+  return text
+end
+
+-- 300 -> "5m", 3600 -> "1h", 5400 -> "1h30m", 45 -> "45s": for chips
+local function shortSpan(seconds)
+  seconds = math.floor((seconds or 0) + 0.5)
+  local h = seconds // 3600
+  local m = (seconds % 3600) // 60
+  local s = seconds % 60
+  local text = (h > 0 and (h .. "h") or "") .. (m > 0 and (m .. "m") or "") .. (s > 0 and (s .. "s") or "")
+  return text ~= "" and text or "0s"
 end
 
 -- ---------------------------------------------------------------------------
@@ -250,6 +286,15 @@ local function formFrom(a)
     snooze = (a.snooze_minutes or 0) > 0 and tostring(a.snooze_minutes) or "",
     gentle = a.gentle == true, sitting = a.sitting == true,
     thenText = (a.then_minutes or 0) > 0 and shortInterval(a.then_minutes) or "",
+  }
+end
+
+local function newTimerForm()
+  epoch = epoch + 1
+  local d = settings().defaults or {}
+  return {
+    label = "", length = trim(quick) ~= "" and trim(quick) or "25m", cycles = 1,
+    sound = d.sound ~= false, notify = d.notify ~= false, popup = d.popup ~= false, dim = d.dim ~= false,
   }
 end
 
@@ -422,22 +467,14 @@ local function alarmsTab(alarms)
     text = "Next: " .. name .. ", " .. whenText(best) .. " (in " .. gap(best - noctalia.nowMs() / 1000) .. ")"
   end
 
-  local quick = { ui.label({ text = "Timer", fontSize = 13, color = "on_surface_variant" }) }
-  for _, q in ipairs({ { "5 min", "5m" }, { "10 min", "10m" }, { "25 min", "25m" }, { "1 hour", "1h" } }) do
-    table.insert(quick, ui.button({
-      text = q[1], variant = "outline", controlSize = "sm",
-      onClick = function() run({ "add", q[2] }) end,
-    }))
-  end
-
   local rows = {}
   for _, a in ipairs(alarms) do
     table.insert(rows, alarmRow(a))
   end
   if #rows == 0 then
-    table.insert(rows, emptyState("alarm-off", "No alarms yet", "Press New alarm, or start a quick timer above."))
+    table.insert(rows, emptyState("alarm-off", "No alarms yet", "Press New alarm. Timers have their own tab."))
   end
-  return { statusLine(text), ui.row({ gap = 6, align = "center" }, quick), ui.scroll({ key = "alarm-list", flexGrow = 1, gap = 8 }, rows) }
+  return { statusLine(text), ui.scroll({ key = "alarm-list", flexGrow = 1, gap = 8 }, rows) }
 end
 
 local function remindersTab(reminders)
@@ -496,10 +533,369 @@ local function remindersTab(reminders)
   return { statusLine(text), ui.scroll({ key = "reminder-list", flexGrow = 1, gap = 8 }, rows) }
 end
 
+-- ---------------------------------------------------------------------------
+-- timers
+-- ---------------------------------------------------------------------------
+local function extraMinutes()
+  return math.floor(tonumber(settings().timer_extra_minutes) or 1)
+end
+
+local function cycleText(t)
+  if (t.cycles or 1) == 1 then
+    return ""
+  end
+  return (t.cycles or 0) == 0 and ("run " .. (t.run or 1)) or ("run " .. (t.run or 1) .. " of " .. t.cycles)
+end
+
+local function timerRow(t)
+  local running = t.state == "running"
+  local left = running and math.max(0, t.ends_at - nowSec()) or math.max(0, t.left or 0)
+  local total = math.max(1, t.total or t.duration or 1)
+  local progress = math.min(1, math.max(0, 1 - left / total))
+  local id = tostring(t.id)
+  local sub = cycleText(t)
+  if not running then
+    sub = sub ~= "" and (sub .. ", paused") or "Paused"
+  end
+  local trash
+  if confirmDelete == "t" .. id then
+    trash = ui.button({
+      key = "del", text = "Delete", variant = "destructive", controlSize = "sm",
+      onClick = function() confirmDelete = nil; run({ "timer", "rm", id }) end,
+    })
+  else
+    trash = ui.button({
+      key = "del", glyph = "trash", variant = "ghost", controlSize = "sm", tooltip = "Delete",
+      onClick = function() confirmDelete = "t" .. id; render() end,
+    })
+  end
+  return ui.column({
+    key = "timer-" .. id, gap = 6, padding = 12, radius = 14, fill = "surface_container_high/0.55", align = "stretch",
+  }, {
+    ui.row({ key = "head", gap = 8, align = "center" }, {
+      ui.label({ text = t.title or "Timer", fontSize = 14, maxLines = 1, maxWidth = 240, opacity = running and 1 or 0.7 }),
+      ui.spacer({ flexGrow = 1 }),
+      ui.label({ text = sub, fontSize = 11, color = "on_surface_variant" }),
+    }),
+    ui.row({ key = "body", gap = 4, align = "center" }, {
+      ui.label({
+        text = clockText(math.ceil(left)), fontSize = 30, fontWeight = "bold", fontFamily = MONO,
+        color = running and "primary" or "outline",
+      }),
+      ui.spacer({ flexGrow = 1 }),
+      ui.button({
+        key = "toggle", glyph = running and "player-pause" or "player-play", variant = "secondary", controlSize = "sm",
+        tooltip = running and "Pause" or "Resume",
+        onClick = function() run({ "timer", running and "pause" or "resume", id }) end,
+      }),
+      ui.button({
+        key = "more", text = "+" .. extraMinutes() .. "m", variant = "ghost", controlSize = "sm",
+        tooltip = "Add " .. extraMinutes() .. " min",
+        onClick = function() run({ "timer", "add", id, extraMinutes() .. "m" }) end,
+      }),
+      ui.button({
+        key = "again", glyph = "rotate", variant = "ghost", controlSize = "sm", tooltip = "Start over",
+        onClick = function() run({ "timer", "restart", id }) end,
+      }),
+      trash,
+    }),
+    ui.progress({
+      key = "bar", progress = progress, fill = running and "primary" or "outline", track = "outline_variant/0.35",
+      height = 3, radius = 2,
+    }),
+  })
+end
+
+local function presetText(p)
+  local text = ((p.label ~= nil and p.label ~= "") and (p.label .. " ") or "") .. shortSpan(p.seconds)
+  if (p.cycles or 1) == 0 then
+    text = text .. " loop"
+  elseif (p.cycles or 1) > 1 then
+    text = text .. " x" .. p.cycles
+  end
+  return text
+end
+
+local function startArgs(seconds, label, cycles)
+  local args = { "timer", "start", tostring(seconds) .. "s", "--label=" .. (label or "") }
+  table.insert(args, "--cycles")
+  table.insert(args, (cycles or 1) == 0 and "forever" or tostring(cycles or 1))
+  return args
+end
+
+local function startQuick()
+  local text = trim(quick)
+  if text == "" then
+    message = { text = "Enter a length, like 25m, 1h30m or 5:00.", kind = "error" }
+    render()
+    return
+  end
+  run({ "timer", "start", text }, function(ok)
+    if ok then
+      quick = ""
+      epoch = epoch + 1
+    end
+  end)
+end
+
+-- The preset chips, wrapped into rows by their estimated width (the panel is narrow).
+local function presetChips(presets)
+  local rows, row, width = {}, {}, 0
+  for n, p in ipairs(presets) do
+    local text = presetText(p)
+    local w = #text * 8 + 34
+    if width + w > 300 and #row > 0 then
+      table.insert(rows, ui.row({ key = "chips-" .. #rows, gap = 6 }, row))
+      row, width = {}, 0
+    end
+    width = width + w + 6
+    table.insert(row, ui.button({
+      key = "preset-" .. n .. "-" .. text, text = text, glyph = presetEdit and "x" or nil,
+      variant = presetEdit and "destructive" or "outline", controlSize = "sm",
+      tooltip = presetEdit and "Delete this preset" or "Start it",
+      onClick = function()
+        if presetEdit then
+          run({ "timer", "preset", "rm", tostring(n) })
+        else
+          run(startArgs(p.seconds, p.label, p.cycles))
+        end
+      end,
+    }))
+  end
+  if #row > 0 then
+    table.insert(rows, ui.row({ key = "chips-" .. #rows, gap = 6 }, row))
+  end
+  return rows
+end
+
+local function timersTab()
+  local timers = data().timers or {}
+  local running, paused, soonest = 0, 0, nil
+  for _, t in ipairs(timers) do
+    if t.state == "running" then
+      running = running + 1
+      if soonest == nil or t.ends_at < soonest.ends_at then
+        soonest = t
+      end
+    else
+      paused = paused + 1
+    end
+  end
+  local text = "No timer is running."
+  if soonest ~= nil then
+    text = running .. (running == 1 and " running" or " running") .. (paused > 0 and (", " .. paused .. " paused") or "")
+      .. ". Next ends in " .. clockText(math.ceil(soonest.ends_at - nowSec())) .. "."
+  elseif paused > 0 then
+    text = paused .. (paused == 1 and " timer is paused." or " timers are paused.")
+  end
+
+  local presets = data().presets or {}
+  local top = {
+    ui.row({ key = "start-row", gap = 8, align = "center" }, {
+      ui.input({
+        key = "qs" .. epoch, value = quick, placeholder = "Length: 25m, 1h30m, 5:00", fontSize = 14, flexGrow = 1,
+        onChange = function(v) quick = v end, onSubmit = startQuick,
+      }),
+      ui.button({ key = "go", text = "Start", glyph = "player-play", variant = "primary", onClick = startQuick }),
+    }),
+  }
+  local chips = presetChips(presets)
+  for _, row in ipairs(chips) do
+    table.insert(top, row)
+  end
+  table.insert(top, ui.row({ key = "preset-tools", gap = 6, justify = "end" }, {
+    ui.button({
+      key = "preset-edit", text = presetEdit and "Done" or "Edit presets", glyph = presetEdit and "check" or "pencil",
+      variant = "ghost", controlSize = "sm", onClick = function() presetEdit = not presetEdit; render() end,
+    }),
+  }))
+
+  local rows = {}
+  for _, t in ipairs(timers) do
+    table.insert(rows, timerRow(t))
+  end
+  if #rows == 0 then
+    table.insert(rows, emptyState("hourglass", "No timers yet", "Type a length above, or tap a preset."))
+  end
+  local items = { statusLine(text) }
+  for _, item in ipairs(top) do
+    table.insert(items, item)
+  end
+  table.insert(items, ui.scroll({ key = "timer-list", flexGrow = 1, gap = 8 }, rows))
+  return items
+end
+
+-- ---------------------------------------------------------------------------
+-- stopwatch
+-- ---------------------------------------------------------------------------
+local function swStamp()
+  return string.format("%.3f", nowSec())
+end
+
+-- The time of the press goes with the command, so starting the command (about 0.1 s) is not counted.
+local function swDo(op)
+  run({ "stopwatch", op, "--at", swStamp() })
+end
+
+local function swElapsed(sw)
+  if sw.state == "running" then
+    return (sw.base or 0) + math.max(0, nowSec() - (sw.started_at or nowSec()))
+  end
+  return sw.base or 0
+end
+
+local function lapRow(r, newest)
+  local mark, markColor = "", "on_surface_variant"
+  if r.best then
+    mark, markColor = "Fastest", "tertiary"
+  elseif r.worst then
+    mark, markColor = "Slowest", "error"
+  end
+  return ui.row({
+    key = "lap-" .. r.n, gap = 10, paddingH = 12, paddingV = 7, align = "center", radius = 10,
+    fill = newest and "surface_container_high/0.55" or "surface_container/0.0",
+  }, {
+    ui.row({ width = 22, align = "center" }, { ui.label({ text = tostring(r.n), fontSize = 13, color = "on_surface_variant" }) }), -- a fixed column: a "1" is narrower than a "4"
+    ui.label({ text = clockText(r.split, true), fontSize = 16, fontFamily = MONO, fontWeight = "bold", minWidth = 100 }),
+    ui.label({ text = clockText(r.total, true), fontSize = 13, fontFamily = MONO, color = "on_surface_variant", flexGrow = 1 }),
+    ui.label({ text = mark, fontSize = 11, color = markColor }),
+  })
+end
+
+local function historyRows(history)
+  local rows = {}
+  for i, h in ipairs(history) do
+    local count = #(h.laps or {})
+    table.insert(rows, ui.row({
+      key = "past-" .. i, gap = 10, paddingH = 12, paddingV = 7, align = "center", radius = 10,
+      fill = "surface_container_high/0.35",
+    }, {
+      ui.label({ text = noctalia.formatTime("%a %-d %b %H:%M", h.ended), fontSize = 12, color = "on_surface_variant", minWidth = 112 }),
+      ui.label({ text = clockText(h.elapsed, true), fontSize = 14, fontFamily = MONO, fontWeight = "bold", flexGrow = 1 }),
+      ui.label({ text = count == 0 and "" or (count .. (count == 1 and " lap" or " laps")), fontSize = 11, color = "on_surface_variant" }),
+    }))
+  end
+  return rows
+end
+
+local lapRowsCache = { key = nil, rows = nil }
+
+local function stopwatchTab()
+  local sw = data().stopwatch or { state = "idle", laps = {} }
+  local laps = sw.laps or {}
+  local state = sw.state or "idle"
+  local elapsed = swElapsed(sw)
+  local lapNow = elapsed - (sw.lap_start or 0)
+  local running = state == "running"
+
+  local status
+  if state == "idle" then
+    status = "Ready."
+  elseif running then
+    status = "Running."
+  else
+    status = "Paused."
+  end
+  if #laps > 0 and sw.average ~= nil then
+    status = status .. " " .. #laps .. (#laps == 1 and " lap" or " laps") .. ", average " .. clockText(sw.average, true) .. "."
+  end
+
+  local lapLine = " "
+  if state ~= "idle" and (#laps > 0 or running) then
+    lapLine = "Lap " .. (#laps + 1) .. "   " .. clockText(lapNow, running and 1 or 2)
+  end
+
+  local main = running and { "Pause", "player-pause", "pause" } or (state == "paused" and { "Resume", "player-play", "resume" } or { "Start", "player-play", "start" })
+  local controls = ui.row({ key = "sw-controls", gap = 10 }, {
+    ui.button({
+      key = "sw-lap", text = "Lap", glyph = "flag", variant = running and "secondary" or "ghost", controlSize = "lg",
+      flexGrow = 1, onClick = function() if running then swDo("lap") end end,
+    }),
+    ui.button({
+      key = "sw-main", text = main[1], glyph = main[2], variant = "primary", controlSize = "lg", flexGrow = 2,
+      onClick = function() swDo(main[3]) end,
+    }),
+    ui.button({
+      key = "sw-reset", text = "Reset", glyph = "rotate", variant = state ~= "idle" and "outline" or "ghost", controlSize = "lg",
+      flexGrow = 1, onClick = function() if state ~= "idle" then swDo("reset") end end,
+    }),
+  })
+
+  local items = {
+    statusLine(status),
+    ui.column({ key = "sw-face", gap = 2, align = "center", paddingV = 8 }, {
+      ui.label({
+        text = clockText(elapsed, running and 1 or 2), fontSize = 54, fontWeight = "bold", fontFamily = MONO,
+        color = running and "primary" or (state == "paused" and "on_surface" or "outline"),
+      }),
+      ui.label({ text = lapLine, fontSize = 14, fontFamily = MONO, color = "on_surface_variant" }),
+    }),
+    controls,
+  }
+
+  local history = data().stopwatch_history or {}
+  local rowsKey = state .. "|" .. #laps .. "|" .. #history .. "|" .. tostring(history[1] and history[1].ended)
+  local rows = lapRowsCache.rows
+  if lapRowsCache.key ~= rowsKey then -- the face moves ten times a second, the list below it hardly ever
+    rows = {}
+    if #laps > 0 then
+      local first = math.max(1, #laps - LAP_ROWS + 1)
+      for i = #laps, first, -1 do
+        table.insert(rows, lapRow(laps[i], i == #laps))
+      end
+      if first > 1 then
+        table.insert(rows, ui.label({
+          key = "lap-more", text = (first - 1) .. " earlier laps are not shown. They are all in: hencall sw laps",
+          fontSize = 11, color = "on_surface_variant", maxWidth = 360, maxLines = 2,
+        }))
+      end
+    elseif state == "idle" then
+      local past = historyRows(data().stopwatch_history or {})
+      if #past == 0 then
+        table.insert(rows, emptyState("stopwatch", "Nothing timed yet", "Start it, press Lap for each round. A run is kept when you reset."))
+      else
+        table.insert(rows, ui.label({ key = "past-title", text = "Past runs", fontSize = 13, fontWeight = "bold", color = "primary" }))
+        for _, r in ipairs(past) do
+          table.insert(rows, r)
+        end
+        table.insert(rows, ui.row({ key = "past-clear", justify = "end" }, {
+          ui.button({ text = "Clear history", glyph = "trash", variant = "ghost", controlSize = "sm",
+            onClick = function() run({ "stopwatch", "clear-history" }) end }),
+        }))
+      end
+    else
+      table.insert(rows, emptyState("flag", "No laps yet", "Press Lap to mark a round."))
+    end
+    lapRowsCache = { key = rowsKey, rows = rows }
+  end
+  table.insert(items, ui.scroll({ key = "lap-list", flexGrow = 1, gap = 2 }, rows))
+  if #laps > 0 then
+    table.insert(items, ui.row({ key = "sw-tools", gap = 8 }, {
+      ui.button({
+        text = "Copy laps", glyph = "copy", variant = "outline", controlSize = "sm", flexGrow = 1,
+        tooltip = "To the clipboard, tab separated: pastes into a sheet",
+        onClick = function()
+          run({ "stopwatch", "laps", "--copy" }, function(ok)
+            if ok then
+              message = { text = "Copied " .. #laps .. (#laps == 1 and " lap." or " laps."), kind = "info" }
+            end
+          end)
+        end,
+      }),
+    }))
+  end
+  return items
+end
+
+-- Four tabs fit a narrow panel when only the open one shows its name; the others are a glyph with a tooltip.
 local function tabButton(key, text, glyph)
+  local open = tab == key
   return ui.button({
-    key = "tab-" .. key, text = text, glyph = glyph, variant = tab == key and "secondary" or "ghost", flexGrow = 1,
-    onClick = function() tab = key; message = nil; confirmDelete = nil; render() end,
+    key = "tab-" .. key, text = open and text or "", glyph = glyph, tooltip = text,
+    variant = open and "secondary" or "ghost", flexGrow = open and 3 or 1,
+    onClick = function()
+      tab = key; message = nil; confirmDelete = nil; presetEdit = false; render()
+    end,
   })
 end
 
@@ -512,14 +908,24 @@ local function listView()
     glyph = "settings", variant = "ghost", tooltip = "Settings",
     onClick = function() view = "settings"; message = nil; render() end,
   }))
-  table.insert(head, ui.button({
-    glyph = "plus", text = tab == "reminders" and "New reminder" or "New alarm", variant = "primary",
-    onClick = function() form = newForm(); view = "edit"; message = nil; render() end,
-  }))
+  if tab == "timers" then
+    table.insert(head, ui.button({
+      key = "new", glyph = "plus", text = "New timer", variant = "primary",
+      onClick = function() form = newTimerForm(); view = "timer"; message = nil; render() end,
+    }))
+  elseif tab ~= "stopwatch" then
+    table.insert(head, ui.button({
+      key = "new", glyph = "plus", text = tab == "reminders" and "New reminder" or "New alarm", variant = "primary",
+      onClick = function() form = newForm(); view = "edit"; message = nil; render() end,
+    }))
+  end
 
   local items = {
     ui.row({ gap = 8, align = "center" }, head),
-    ui.row({ key = "tabs", gap = 6 }, { tabButton("alarms", "Alarms", "alarm"), tabButton("reminders", "Reminders", "bell") }),
+    ui.row({ key = "tabs", gap = 6 }, {
+      tabButton("alarms", "Alarms", "alarm"), tabButton("reminders", "Reminders", "bell"),
+      tabButton("timers", "Timers", "hourglass"), tabButton("stopwatch", "Stopwatch", "stopwatch"),
+    }),
   }
   if not alive then
     table.insert(items, ui.row({ padding = 10, radius = 10, fill = "error/0.16", gap = 8, align = "center" }, {
@@ -533,10 +939,24 @@ local function listView()
     }))
   end
   table.insert(items, banner())
-  for _, item in ipairs(tab == "reminders" and remindersTab(reminders) or alarmsTab(alarms)) do
+  local shown
+  if tab == "reminders" then
+    shown = remindersTab(reminders)
+  elseif tab == "timers" then
+    shown = timersTab()
+  elseif tab == "stopwatch" then
+    shown = stopwatchTab()
+  else
+    shown = alarmsTab(alarms)
+  end
+  for _, item in ipairs(shown) do
     table.insert(items, item)
   end
-  table.insert(items, tab == "reminders" and previewButton("strip", "Preview reminder") or previewButton("alarm", "Preview alarm"))
+  if tab == "reminders" then
+    table.insert(items, previewButton("strip", "Preview reminder"))
+  elseif tab == "alarms" then
+    table.insert(items, previewButton("alarm", "Preview alarm"))
+  end
   return ui.column({ gap = 12, padding = 16, flexGrow = 1 }, items)
 end
 
@@ -674,7 +1094,7 @@ local function caption(text)
 end
 
 -- Cancel and Save, under both editors.
-local function editorFrame(title, saveText, fields)
+local function editorFrame(title, saveText, fields, onSave)
   return ui.column({ gap = 12, padding = 16, flexGrow = 1 }, {
     ui.row({ gap = 8, align = "center" }, header(title, "list")),
     banner(),
@@ -682,7 +1102,7 @@ local function editorFrame(title, saveText, fields)
     ui.row({ key = "editor-buttons", gap = 10 }, {
       ui.button({ key = "cancel", text = "Cancel", variant = "outline", controlSize = "lg", flexGrow = 1,
         onClick = function() view = "list"; form = nil; message = nil; render() end }),
-      ui.button({ key = "save", text = saveText, variant = "primary", controlSize = "lg", flexGrow = 1, onClick = save }),
+      ui.button({ key = "save", text = saveText, variant = "primary", controlSize = "lg", flexGrow = 1, onClick = onSave or save }),
     }),
   })
 end
@@ -823,6 +1243,87 @@ local function editView()
 end
 
 -- ---------------------------------------------------------------------------
+-- timer editor
+-- ---------------------------------------------------------------------------
+local function timerForm()
+  local f = form
+  local length = trim(f.length)
+  if length == "" then
+    fail("Enter a length, like 25m, 1h30m or 5:00.")
+    return nil
+  end
+  return f, length, f.cycles == 0 and "forever" or tostring(f.cycles)
+end
+
+local function startFromForm()
+  local f, length, cycles = timerForm()
+  if f == nil then
+    return
+  end
+  local args = {
+    "timer", "start", length, "--label=" .. trim(f.label), "--cycles", cycles,
+    f.sound and "--sound" or "--no-sound", f.notify and "--notify" or "--no-notify",
+    f.popup and "--popup" or "--no-popup", f.dim and "--dim" or "--no-dim",
+  }
+  run(args, function(ok)
+    if ok then
+      view = "list"
+      form = nil
+      tab = "timers"
+    end
+  end)
+end
+
+local function presetFromForm()
+  local f, length, cycles = timerForm()
+  if f == nil then
+    return
+  end
+  run({ "timer", "preset", "add", length, "--label=" .. trim(f.label), "--cycles", cycles }, function(ok)
+    if ok then
+      message = { text = "Saved as a preset. It is on the Timers tab.", kind = "info" }
+    end
+  end)
+end
+
+local function timerEditView()
+  local f = form
+  local e = tostring(epoch)
+  local fields = {}
+  table.insert(fields, ui.column({ gap = 4 }, {
+    caption("Name (optional)"),
+    ui.input({ key = "tl" .. e, value = f.label, placeholder = "Tea", fontSize = 14, onChange = function(v) f.label = v end, onSubmit = startFromForm }),
+  }))
+  local lengths = {}
+  for _, q in ipairs({ { "1 min", "1m" }, { "5 min", "5m" }, { "10 min", "10m" }, { "25 min", "25m" }, { "45 min", "45m" }, { "1 hour", "1h" } }) do
+    table.insert(lengths, chip(q[1], trim(f.length) == q[2], function() f.length = q[2]; epoch = epoch + 1; render() end))
+  end
+  table.insert(fields, ui.column({ gap = 4 }, {
+    caption("Length (25m, 1h30m, 90s, 5:00)"),
+    ui.row({ gap = 4 }, { lengths[1], lengths[2], lengths[3] }),
+    ui.row({ gap = 4 }, { lengths[4], lengths[5], lengths[6] }),
+    ui.input({ key = "tn" .. e, value = f.length, placeholder = "25m", fontSize = 26, focus = true, onChange = function(v) f.length = v end, onSubmit = startFromForm }),
+  }))
+  table.insert(fields, choiceRow("Repeat", f.cycles == 1 and "Rings once" or (f.cycles == 0 and "Starts again each time it rings, until you delete it" or ("Runs " .. f.cycles .. " times in a row, ringing each time")),
+    { { "1", "Once" }, { "2", "2x" }, { "3", "3x" }, { "4", "4x" }, { "0", "No end" } }, tostring(f.cycles),
+    function(v) f.cycles = math.floor(tonumber(v) or 1); render() end))
+  table.insert(fields, heading("When it ends"))
+  table.insert(fields, switchRow("Sound", "Plays for a few seconds", f.sound, function(v) f.sound = v; render() end))
+  table.insert(fields, switchRow("Notification", "A message in the corner", f.notify, function(v) f.notify = v; render() end))
+  table.insert(fields, switchRow("Popup", "Time's up, with a + button and Stop", f.popup, function(v) f.popup = v; render() end))
+  if f.popup then
+    table.insert(fields, switchRow("Dim the screen", "Darkens everything behind the popup", f.dim, function(v) f.dim = v; render() end))
+  end
+  table.insert(fields, ui.row({ key = "as-preset", paddingV = 4 }, {
+    ui.button({
+      text = "Save as a preset", glyph = "plus", variant = "outline", flexGrow = 1,
+      tooltip = "A one-tap button on the Timers tab", onClick = presetFromForm,
+    }),
+  }))
+  return editorFrame("New timer", "Start timer", fields, startFromForm)
+end
+
+-- ---------------------------------------------------------------------------
 -- settings
 -- ---------------------------------------------------------------------------
 local function clamp(v, lo, hi)
@@ -846,6 +1347,7 @@ local function settingsView()
     hold = 30
   end
 
+  local extra = s.timer_extra_minutes or 1
   local calm = s.calm_minutes or 10
   local patience = s.gentle_wait_minutes or 30
   local more = s.gentle_repeats or 1
@@ -894,6 +1396,11 @@ local function settingsView()
     switchRow("Notifications", "Master switch for all of them", s.notifications_enabled ~= false, function(v) setSetting("notifications_enabled", v) end),
     switchRow("Countdown on the bar", "Seconds left in the last minute before one", s.countdown ~= false, function(v) setSetting("countdown", v) end),
     switchRow("Wake the screen", "Turns the monitor on when an alarm rings", s.wake_screen ~= false, function(v) setSetting("wake_screen", v) end),
+    heading("Timers"),
+    stepper("Add time button", "On a timer, and on the screen when it ends", extra .. " min",
+      function() setSetting("timer_extra_minutes", clamp(extra - 1, 1, 60)) end,
+      function() setSetting("timer_extra_minutes", clamp(extra + 1, 1, 60)) end),
+    previewButton("timer", "Preview a finished timer"),
     heading("Alarms only"),
     switchRow("Snooze again if I do nothing", "Gives up after 10 tries", s.on_timeout == "snooze", function(v) setSetting("on_timeout", v and "snooze" or "dismiss") end),
     stepper("Ring for", "How long an unanswered alarm rings", ring .. " s",
@@ -950,8 +1457,47 @@ end
 -- ---------------------------------------------------------------------------
 -- plumbing
 -- ---------------------------------------------------------------------------
+-- Noctalia ticks a panel once a second and offers nothing faster. While a running stopwatch is on screen the
+-- face should move ten times a second, so the service (a plugin entry whose tick rate can be set) is asked for a
+-- beat: "rv.fast" holds the moment until which it should keep beating, and every beat arrives here as "rv.frame".
+-- The request is renewed by each redraw and simply lapses when the panel closes, so nothing runs for nobody.
+local FRAME_HOLD_MS = 2500
+local framesUntil = 0
+local lastFrame = 0
+
+local function stopwatchRunning()
+  local sw = data().stopwatch
+  return sw ~= nil and sw.state == "running"
+end
+
+local function timerRunning()
+  for _, t in ipairs(data().timers or {}) do
+    if t.state == "running" then
+      return true
+    end
+  end
+  return false
+end
+
+local function wantsFrames()
+  return view == "list" and tab == "stopwatch" and stopwatchRunning()
+end
+
+local function askForFrames()
+  local now = noctalia.nowMs()
+  if framesUntil - now < FRAME_HOLD_MS / 2 then
+    framesUntil = now + FRAME_HOLD_MS
+    noctalia.state.set("rv.fast", framesUntil)
+  end
+end
+
 function render()
-  if view == "edit" and form ~= nil then
+  if wantsFrames() then
+    askForFrames()
+  end
+  if view == "timer" and form ~= nil then
+    panel.render(timerEditView())
+  elseif view == "edit" and form ~= nil then
     panel.render(editView())
   elseif view == "settings" then
     panel.render(settingsView())
@@ -961,17 +1507,20 @@ function render()
   end
 end
 
--- noctalia msg plugin local/hencall:panel all <list|alarms|reminders|new|settings|preview-reminder|preview-alarm>
+-- noctalia msg plugin local/hencall:panel all <list|alarms|reminders|timers|stopwatch|new|new-timer|settings|preview-reminder|preview-alarm|preview-timer>
 -- (open the panel first)
 function onIpc(event, _payload)
-  if event == "preview-reminder" or event == "preview-alarm" then
-    preview(event == "preview-reminder" and "strip" or "alarm")
+  if event == "preview-reminder" or event == "preview-alarm" or event == "preview-timer" then
+    preview(event == "preview-reminder" and "strip" or (event == "preview-timer" and "timer" or "alarm"))
     return
   end
-  if event == "alarms" or event == "reminders" then
+  if event == "alarms" or event == "reminders" or event == "timers" or event == "stopwatch" then
     tab = event
     view = "list"
     form = nil
+  elseif event == "new-timer" then
+    form = newTimerForm()
+    view = "timer"
   elseif event == "new" then
     form = newForm()
     view = "edit"
@@ -982,6 +1531,7 @@ function onIpc(event, _payload)
     form = nil
   end
   message = nil
+  presetEdit = false
   render()
 end
 
@@ -990,22 +1540,41 @@ function onOpen(_context)
   form = nil
   message = nil
   confirmDelete = nil
+  presetEdit = false -- a chip in edit mode deletes its preset: never start a new visit like that
   render()
 end
 
--- the service refreshes the state every few seconds while reminders count: never redraw a form being typed in
+-- the service pushes every change (and its heartbeat): never redraw a form being typed in
 local function refresh()
-  if view ~= "edit" then
+  if view ~= "edit" and view ~= "timer" then
     render()
   end
 end
 noctalia.state.watch("rv.data", refresh)
 noctalia.state.watch("rv.alive", refresh)
+noctalia.state.watch("rv.frame", function()
+  if wantsFrames() then
+    lastFrame = noctalia.nowMs()
+    render()
+  end
+end)
 
 panel.setWantsSecondTicks(true)
 function update()
   -- the "in 5 h 12 min" line changes once a minute; do not redraw the editor under the user's fingers
   if view ~= "list" then
+    return
+  end
+  if tab == "timers" then -- the countdowns move, but only while one runs
+    if timerRunning() then
+      render()
+    end
+    return
+  end
+  if tab == "stopwatch" then -- the beat from the service redraws it; this is only the fallback if that stops
+    if stopwatchRunning() and noctalia.nowMs() - lastFrame > 1500 then
+      render()
+    end
     return
   end
   local minute = noctalia.formatTime("%H%M")

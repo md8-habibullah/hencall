@@ -1,6 +1,8 @@
 --!nonstrict
 -- HenCall popup: the alarm screen. One alarm is shown large; several share a list, each with its
 -- own Snooze and Stop, plus Snooze all and Stop all. (Reminders do not come here: see nudge.luau.)
+-- A timer that ended comes here too: "Time's up" instead of a clock time, and "+ 1 min" instead of Snooze
+-- (it runs again, in the Timers tab, for that long).
 --
 -- With dimming on, the whole output is covered by a black veil (strength = the dim_level
 -- setting) with the card in the middle. With dimming off the surface is just the card.
@@ -25,7 +27,7 @@ local SCROLL_AFTER = 6
 local LIST_HEIGHT = 450 -- six rows and a peek of the seventh
 
 local function send(...)
-  noctalia.runAsync({ HENCALL, ... })
+  noctalia.runAsync({ HENCALL, "--quick", ... }) -- "--quick": straight to the service, no command-line parser to load
 end
 
 local function dismiss(r, command)
@@ -86,6 +88,33 @@ local function frame(width, header, children)
   })
 end
 
+-- 1500 -> "25 min", 5400 -> "1 h 30 min", 90 -> "1 min 30 s"
+local function spanText(seconds)
+  seconds = math.floor((seconds or 0) + 0.5)
+  local h = seconds // 3600
+  local m = (seconds % 3600) // 60
+  local s = seconds % 60
+  local parts = {}
+  if h > 0 then
+    table.insert(parts, h .. " h")
+  end
+  if m > 0 then
+    table.insert(parts, m .. " min")
+  end
+  if s > 0 or #parts == 0 then
+    table.insert(parts, s .. " s")
+  end
+  return table.concat(parts, " ")
+end
+
+local function snoozeLabel(item)
+  local n = tostring(item.snooze_minutes or 5)
+  if item.kind == "timer" then
+    return "+" .. n .. " min"
+  end
+  return "Snooze " .. n .. " min"
+end
+
 local function buttons(r, snoozeText, stopText)
   return ui.row({ gap = 12 }, {
     ui.button({ text = snoozeText, variant = "secondary", controlSize = "lg", flexGrow = 1, onClick = function() dismiss(r, "snooze") end }),
@@ -93,7 +122,24 @@ local function buttons(r, snoozeText, stopText)
   })
 end
 
+local function timerCard(r)
+  return frame(440, ui.row({ gap = 10, align = "center", justify = "center" }, {
+      ui.glyph({ name = "hourglass", size = 22, color = "primary" }),
+      ui.label({ text = r.title or "Timer", fontSize = 19, color = "on_surface_variant", maxWidth = 340, maxLines = 1 }),
+    }), {
+    ui.column({ gap = 6, align = "center" }, {
+      ui.label({ text = "Time's up", fontSize = 60, fontWeight = "bold", color = "primary" }),
+      ui.label({ text = spanText(r.duration) .. " timer", fontSize = 15, color = "on_surface_variant" }),
+    }),
+    countdown(r),
+    buttons(r, snoozeLabel(r), "Stop"),
+  })
+end
+
 local function bigCard(r)
+  if r.kind == "timer" then
+    return timerCard(r)
+  end
   return frame(440, ui.row({ gap = 10, align = "center", justify = "center" }, {
       ui.glyph({ name = "bell-ringing", size = 22, color = "primary" }),
       ui.label({ text = r.title or "Alarm", fontSize = 19, color = "on_surface_variant", maxWidth = 340, maxLines = 1 }),
@@ -113,11 +159,11 @@ local function listCard(r)
     table.insert(rows, ui.row({
       key = "alarm-" .. id, gap = 16, padding = 12, align = "center", radius = 14, fill = "on_surface/0.08", border = "on_surface/0.14", borderWidth = 1,
     }, {
-      ui.label({ text = item.time or "", fontSize = 28, fontWeight = "bold", fontFamily = MONO, color = "primary" }),
+      item.kind == "timer" and ui.glyph({ name = "hourglass", size = 28, color = "primary" }) or ui.label({ text = item.time or "", fontSize = 28, fontWeight = "bold", fontFamily = MONO, color = "primary" }),
       ui.column({ flexGrow = 1, minWidth = 200 }, {
         ui.label({ text = item.title or "Alarm", fontSize = 16, maxWidth = 200, maxLines = 2 }),
       }),
-      ui.button({ text = "Snooze " .. tostring(item.snooze_minutes or 5) .. " min", variant = "outline", onClick = function() send("snooze", "--id", id) end }),
+      ui.button({ text = snoozeLabel(item), variant = "outline", onClick = function() send("snooze", "--id", id) end }),
       ui.button({ text = "Stop", variant = "secondary", onClick = function() send("stop", id) end }),
     }))
   end

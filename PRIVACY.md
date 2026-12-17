@@ -1,7 +1,12 @@
 # Privacy
 
-HenCall collects nothing and sends nothing. It makes no network connection: no telemetry, no update check, no
-account.
+HenCall collects nothing and sends nothing. It makes no network connection of its own: no telemetry, no
+automatic update check, no account.
+
+The one exception is a command you type yourself. `hencall update` (and `hencall update --check`) runs `git` in
+the folder you installed from and asks GitHub for the newest version, so GitHub sees an ordinary `git fetch` from
+your IP address, like any clone. Nothing about you or your alarms is sent. If you add the optional weekly timer
+from the README, that command runs once a week; without it, nothing ever runs it but you.
 
 ## What it looks at, to know whether you are at the screen
 

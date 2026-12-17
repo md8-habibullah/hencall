@@ -102,8 +102,13 @@ class Daemon:
                     buf += chunk
                 req = json.loads(buf.decode() or "{}")
                 reply = self._handle(req)
-            except (OSError, ValueError, json.JSONDecodeError) as err:
-                reply = {"ok": False, "error": str(err)}
+            except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as err:
+                reply = {"ok": False, "error": f"bad request: missing or wrong {err}" if isinstance(err, (KeyError, TypeError)) else str(err)}
+            except ArithmeticError:  # JSON allows Infinity and NaN, and int() of those raises OverflowError
+                reply = {"ok": False, "error": "bad request: a number is out of range"}
+            except Exception as err:  # whatever a request does, it must never stop the service
+                self.fx.log(f"hencall daemon: a request failed: {type(err).__name__}: {err}")
+                reply = {"ok": False, "error": "the service could not handle that request"}
             try:
                 conn.sendall((json.dumps(reply) + "\n").encode())
             except OSError:
@@ -130,10 +135,31 @@ class Daemon:
         if cmd == "test":
             e.test(*(int(i) for i in req.get("ids") or []))
             return {"ok": True}
+        if cmd == "timer":
+            return self._timer(req)
+        if cmd == "stopwatch":
+            return {"ok": True, **e.stopwatch_act(str(req.get("op") or ""), req.get("at"))}
+        if cmd == "preset":
+            if req.get("op") == "add":
+                return {"ok": True, "preset": e.preset_add(int(req["seconds"]), str(req.get("label") or ""),
+                                                           int(req.get("cycles", 1)))}
+            if req.get("op") == "rm":
+                return {"ok": True, "preset": e.preset_remove(int(req["number"]))}
+            return {"ok": False, "error": "unknown preset action"}
         if cmd == "quit":
             self.running = False
             return {"ok": True}
         return {"ok": False, "error": f"unknown command {cmd!r}"}
+
+    def _timer(self, req: dict) -> dict:
+        e, op = self.engine, str(req.get("op") or "")
+        if op == "start":
+            flags = {k: req.get(k) for k in ("sound", "notify", "popup", "dim")}
+            return {"ok": True, "timer": e.timer_start(int(req["seconds"]), str(req.get("label") or ""),
+                                                      int(req.get("cycles", 1)), **flags)}
+        ids = req.get("ids")
+        return {"ok": True, "changed": e.timer_act(op, None if ids is None else [int(i) for i in ids],
+                                                   int(req.get("seconds") or 0), str(req.get("label") or ""))}
 
     # -- keyboard and mouse idle time (reminders pause while you are away) ----
     def _watch_idle(self) -> None:

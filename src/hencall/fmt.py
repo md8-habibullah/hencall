@@ -33,3 +33,25 @@ def when(ts: float, now: float) -> str:
         return f"{t.strftime('%a')} {clock}"
     year = f" {t.year}" if t.year != n.year else ""
     return f"{t.strftime('%a')} {t.day} {t.strftime('%b')}{year} {clock}"
+
+
+def clock(seconds: float, centis: bool = False) -> str:
+    """A running time as a clock shows it: '05:00', '1:02:03', and with centis '00:12.34'. Rounds down, so a
+    stopwatch never shows a moment that has not happened yet."""
+    s = max(0.0, float(seconds))
+    whole = int(s)
+    h, rem = divmod(whole, 3600)
+    m, sec = divmod(rem, 60)
+    text = f"{h}:{m:02d}:{sec:02d}" if h else f"{m:02d}:{sec:02d}"
+    if centis:
+        text += f".{int((s - whole) * 100):02d}"
+    return text
+
+
+def span(seconds: float) -> str:
+    """The length of a timer in words: '25 min', '1 h 30 min', '90 s', '1 min 30 s'."""
+    s = max(0, int(round(seconds)))
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    parts = [f"{h} h" if h else "", f"{m} min" if m else "", f"{sec} s" if sec else ""]
+    return " ".join(p for p in parts if p) or "0 s"

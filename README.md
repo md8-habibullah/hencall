@@ -1,25 +1,43 @@
-# HenCall: alarm clock and break reminder for Linux
+# HenCall: alarm clock, timers, stopwatch and break reminders for Linux
 
 [![check](https://github.com/md8-habibullah/hencall/actions/workflows/check.yml/badge.svg)](https://github.com/md8-habibullah/hencall/actions/workflows/check.yml)
+[![Release](https://img.shields.io/github/v/release/md8-habibullah/hencall)](https://github.com/md8-habibullah/hencall/releases)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+![Linux](https://img.shields.io/badge/platform-Linux-informational)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-green)](LICENSE)
 
+<p align="center">
+  <img src="docs/img/demo.gif" alt="A recording of the HenCall panel: three timers start and one is paused, then the stopwatch runs and takes laps, while the bar shows the countdown" width="400">
+  <br>
+  <sub>The real panel and bar, recorded: timers start, one pauses, the stopwatch takes laps.
+  <a href="docs/img/demo.mp4">Sharper video</a></sub>
+</p>
+
 Like a hen in the morning: it wakes you up and keeps reminding you.
+
+```sh
+git clone https://github.com/md8-habibullah/hencall.git && cd hencall && ./install.sh
+alarm 25m Tea                 # rings in 25 minutes
+hencall sw start              # a stopwatch with laps
+alarm every 30m Look away     # a reminder after 30 minutes at the screen
+hencall update                # later: the newest version, when you ask for it
+```
 
 Most reminder apps follow the clock, so they fire while you are away and pile up when you come back. HenCall
 counts the time you are really at the screen, and a reminder never takes your screen or your keyboard. Made for
 Hyprland and Wayland, with or without the Noctalia shell.
 
-An alarm clock and break reminder for the Linux desktop. Set alarms and timers from the terminal or from a
-panel on your bar. When an alarm rings, the screen dims, a popup shows **Stop** and **Snooze**, the sound
+An alarm clock, timers, a stopwatch and break reminders for the Linux desktop. Set them from the terminal or
+from a panel on your bar. When an alarm rings, the screen dims, a popup shows **Stop** and **Snooze**, the sound
 plays for 20 seconds, and everything stops if you ignore it. Reminders (rest your eyes, drink water, walk)
 count only the time you are actually using the PC, and never block your screen.
 
-<p align="center">
-  <img src="docs/img/popup.png" alt="The popup that appears when an alarm rings" width="440">
-</p>
-
-- **Alarms and timers.** `alarm 6:30 Wake up --weekdays` or `alarm 25m Tea`.
+- **Alarms.** `alarm 6:30 Wake up --weekdays`.
+- **Timers, as many as you like.** `alarm 25m Tea`, then pause, resume, add a minute, start over or repeat it in
+  cycles (`hencall timer start 25m Focus --cycles 4`). One-tap presets, a "Time's up" screen with **+ 1 min**,
+  and they keep their time if the service restarts or the PC sleeps.
+- **A stopwatch with laps.** Start, pause, lap, reset. Every lap shows its own time and the running total, with
+  the fastest and the slowest marked. The last ten runs are kept, and the laps can be copied into a sheet.
 - **Repeats.** Once, every day, chosen weekdays, monthly (a day, or the last day), or a list of dates.
 - **Reminders by screen time.** `alarm every 30m Look away` shows after 30 minutes of *using* the PC, not
   every half hour on the clock. A break or sleep starts the count over.
@@ -35,13 +53,16 @@ count only the time you are actually using the PC, and never block your screen.
 - **Many at once.** Alarms due together share one screen, each with its own **Snooze** and **Stop**;
   reminders due together share one strip: a list, with **Done** and **Snooze** stacked beside it.
 - **Per-alarm switches.** Sound, notification, popup and screen dim can each be on or off, alarm by alarm.
-- **A quiet countdown.** In the last minute before any alarm, snooze, timer or reminder, the bar button shows
-  the seconds left (59, 58 ... 0), so the popup never comes as a surprise.
+- **The bar button shows what is running.** In the last minute before an alarm, snooze or reminder it counts the
+  seconds (59, 58 ... 0), so the popup never comes as a surprise. While a timer runs it shows the time left on
+  the one that ends first; while the stopwatch runs or is paused, its time.
 - **A ring that ends.** Unanswered alarms stop after 20 seconds (you choose how long) and are logged as
   missed, or snooze themselves again if you prefer.
 - **Safe with sleep.** An alarm missed while the PC was off or asleep still rings if it is less than
   10 minutes late; otherwise you get a "Missed alarm" notice.
-- **Light.** One small Python service, standard library only. No network access, no telemetry.
+- **Light and quick.** One small Python service, standard library only. The bar and the panel do not poll it:
+  they are told the moment something changes, a button press reaches it in about 20 ms, and an idle desktop costs
+  next to nothing. No telemetry, and nothing leaves your PC unless you run `hencall update`.
 
 It needs Linux with `systemd --user`, a PipeWire/PulseAudio/ffmpeg/mpv audio player and `notify-send`. What
 you see depends on your desktop:
@@ -56,10 +77,13 @@ Tested on Hyprland 0.57.2, with and without the plugin. Sway, KDE and other laye
 work but have not been tried.
 
 <p align="center">
-  <img src="docs/img/panel-alarms.png" alt="The Alarms tab" width="300">
-  &nbsp;
-  <img src="docs/img/panel-reminders.png" alt="The Reminders tab" width="300">
+  <img src="docs/img/panel-alarms.png" alt="The Alarms tab" width="195">
+  <img src="docs/img/panel-reminders.png" alt="The Reminders tab" width="195">
+  <img src="docs/img/panel-timers.png" alt="The Timers tab: three timers, one of them paused, one repeating in cycles" width="195">
+  <img src="docs/img/panel-stopwatch.png" alt="The Stopwatch tab: a running stopwatch with four laps, the fastest and slowest marked" width="195">
 </p>
+
+The panel has four tabs: Alarms, Reminders, Timers and Stopwatch.
 
 ## Install
 
@@ -101,6 +125,50 @@ Options:
 Check the result with `hencall doctor`. Remove everything with `./uninstall.sh` (add `--purge` to
 delete your alarms too). System packages stay.
 
+### Update
+
+```sh
+hencall update --check    # is there a newer version?
+hencall update            # pull it and install it again, the way you installed it the first time
+```
+
+HenCall never looks for updates by itself. When you run this, it asks GitHub through `git`, inside the folder
+you installed from, pulls what is new and runs that folder's `install.sh --no-deps` with your original options.
+Your alarms, timers and settings are not touched, and the service restarts in a moment (an alarm that is
+ringing at that very second is cut short). It refuses to run over changes you made in that folder yourself, and
+it never asks for a password: if a new version needs a system package, `hencall doctor` says so at the end.
+If you deleted the folder, clone it again and run `./install.sh`.
+
+To update by itself once a week, add two small files (this is opt-in: it is the only thing that would make
+HenCall touch the network on its own, and it installs whatever the repository's main branch holds at that time):
+
+```ini
+# ~/.config/systemd/user/hencall-update.service
+[Unit]
+Description=Update HenCall from GitHub
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/hencall update
+```
+
+```ini
+# ~/.config/systemd/user/hencall-update.timer
+[Unit]
+Description=Update HenCall once a week
+
+[Timer]
+OnCalendar=weekly
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Then `systemctl --user daemon-reload && systemctl --user enable --now hencall-update.timer`. See what it did
+with `journalctl --user -u hencall-update`.
+
 ### Without Noctalia
 
 The popup and the strip are HenCall's own windows. The service starts them only when there is something to
@@ -136,14 +204,14 @@ color = "primary"
 ```
 
 Left-click opens the panel. Right-click stops everything that is ringing, or closes the reminder strip. The
-tooltip shows what comes next.
-The button is always 46 px wide (a 22 px slot for the countdown, 2 px of gap, the 22 px icon), so it
-never shifts the other bar widgets, not even while the countdown runs. If your bar centres a group of
-widgets with a spacer, make room for those 46 px.
+tooltip lists the running timers and the stopwatch, and what comes next.
+The button is always 82 px wide (a 58 px slot for the countdown, a timer or the stopwatch, 2 px of gap, the
+22 px icon), so it never shifts the other bar widgets, not even while a time is running. If your bar centres
+a group of widgets with a spacer, make room for those 82 px.
 
 Other ways in: `noctalia msg panel-toggle local/hencall:panel` opens the panel (bind it to a key),
 and `noctalia msg plugin local/hencall:panel all new` jumps straight to a new entry on the current tab (open
-the panel first; `alarms` and `reminders` switch tabs).
+the panel first; `alarms`, `reminders`, `timers` and `stopwatch` switch tabs, `new-timer` opens the timer form).
 
 **Look.** The cards are see-through glass: a thin light rim, a brighter top edge, and on the strip the
 countdown as a bar along the bottom. A plugin cannot blur what lies behind it, so without Hyprland's blur this
@@ -174,18 +242,22 @@ bind = SUPER, D, exec, hencall stop
 bind = SUPER, N, exec, hencall snooze
 ```
 
-**See it before it happens.** Each tab has a **Preview** button at the bottom, and Settings has one under each
-Dim strength and next to Card transparency. It shows the reminder strip or the alarm popup at once, with your current dim and countdown, and
+**See it before it happens.** The Alarms and Reminders tabs have a **Preview** button at the bottom, and Settings has one under each
+Dim strength, next to Card transparency and under Timers. It shows the reminder strip, the alarm popup or the
+"Time's up" screen at once, with your current dim and countdown, and
 your own reminders on the strip. A preview is drawn by the plugin alone: no sound, no notification, and the
 daemon is not asked, so no reminder count changes. **Done**, **Stop**, **Snooze**, right-click on the bar icon
 or the countdown closes it, and a real alarm or reminder takes over. (`noctalia msg plugin local/hencall:panel
-all preview-reminder` and `preview-alarm` do the same from a terminal.)
+all preview-reminder`, `preview-alarm` and `preview-timer` do the same from a terminal.)
 
 ## Use it
 
 ```sh
 alarm 25m Tea                          # a timer: rings once in 25 minutes
 alarm 90s                              # timers take h, m and s: 1h30m, 45m, 90s
+hencall timer start 5:00 Eggs          # mm:ss and h:mm:ss work, and a bare number is minutes
+hencall timer start 25m Focus --cycles 4   # four runs in a row, ringing at the end of each
+hencall sw start                       # the stopwatch; `hencall sw lap`, `pause`, `reset`
 alarm 6:30 Wake up                     # rings at the next 06:30, once
 alarm 6:30pm Gym --weekdays            # Monday to Friday
 alarm 7:00 Run --days mon,wed,fri      # chosen days (mon-fri and fri-mon ranges work too)
@@ -204,7 +276,8 @@ alarm 23:00 "Skin care" --daily --gentle      # at a clock time, but on the stri
 hencall care                           # the ready-made care set
 ```
 
-`alarm` is short for `hencall add`. The other commands:
+`alarm` is short for `hencall add`. A length of time (`25m`) starts a **timer**, a clock time (`6:30`) makes an
+alarm. The other commands:
 
 | Command | What it does |
 | --- | --- |
@@ -214,6 +287,16 @@ hencall care                           # the ready-made care set
 | `hencall rm ID…` | Delete alarms. |
 | `hencall stop [ID]` | Stop every ringing alarm, or only one. With only the reminder strip up: **Done**. |
 | `hencall snooze [MIN] [--id ID]` | Snooze every ringing alarm, or only one. With only the strip up: snooze it. |
+| `hencall timer [list]` | Show the timers with the time left (`--json` for scripts). |
+| `hencall timer start TIME [LABEL] [--cycles N]` | Start a timer: `25m`, `1h30m`, `90s`, `5:00`, `1:30:00`, or `10` for minutes. `--cycles forever` runs until deleted; `--no-sound`, `--no-popup`, `--no-notify` and `--no-dim` change how it ends. |
+| `hencall timer pause\|resume\|restart [ID…]` | Without an ID: every timer it applies to. |
+| `hencall timer add ID TIME` / `sub ID TIME` | Add time to a timer, or take some off (never below one second). |
+| `hencall timer rename ID LABEL…` / `rm ID…` | Rename or delete timers. |
+| `hencall timer preset [add TIME [LABEL] [--cycles N] \| rm N]` | The one-tap timers on the panel (the first four are 5 and 10 minutes, 25 minutes and 1 hour). |
+| `hencall stopwatch [status]` (or `hencall sw`) | Show the stopwatch and its laps. |
+| `hencall sw start\|pause\|resume\|toggle\|lap\|reset` | Control it. `toggle` starts or pauses: bind it to a key. A lap or a pause counts from the moment you pressed. |
+| `hencall sw laps [--csv\|--json\|--copy]` | The laps of this run, newest first. `--copy` puts them on the clipboard, tab separated. |
+| `hencall sw history` / `clear-history` | The last ten runs that were reset. |
 | `hencall care [--bedtime TIME] [--remove]` | Add (or remove) the care set. `--bedtime off` leaves the night one out. |
 | `hencall test [ID…]` | Show it now, using its switches. Several IDs appear together, as when due at once. |
 | `hencall next` | Print the next alarm, one line, for status bars and scripts. |
@@ -302,6 +385,27 @@ without it only lock, screen off and sleep pause the count.
 
 Ordinary alarms can be told to stay silent when nobody is there with `--skip-if-away`.
 
+### Timers and the stopwatch
+
+<p align="center">
+  <img src="docs/img/bar-timer.png" alt="The bar showing 20:59 and an hourglass: the time left on the timer that ends first" width="276">
+  &nbsp;&nbsp;
+  <img src="docs/img/timer-up.png" alt="The Time's up card for a timer, with a +1 min button and a Stop button" width="250">
+</p>
+
+A timer is a record that exists while it runs or is paused. It stores the moment it ends, not a count, so
+restarting the service, a reboot or a suspend cannot make it lose or gain time. When it ends it rings like an
+alarm (sound, notification, the screen waking, the dim) with a **Time's up** card; the second button is
+**+ 1 min** (`timer_extra_minutes`) instead of Snooze, and the timer runs again for that long, visibly, in the
+Timers tab. A timer that ended while the PC slept for more than `grace_minutes` does not ring: you get a
+"Timer finished" notice instead. With cycles, the next run starts the moment one ends (counted from the end,
+so it does not drift) and every run rings; the last one removes the timer.
+
+The stopwatch keeps counting through a restart too. A lap is the time since the previous lap; the fastest and the
+slowest are marked from the second lap on. Resetting a stopwatch that ran for at least a second keeps it in the
+history (the last ten). The panel's buttons send the time of the press with the command, so the 0.1 s it takes
+to start `hencall` is not counted. The bar button shows the stopwatch while it runs, dimmed while paused.
+
 ### What happens when an alarm rings
 
 In the last minute before it rings, the bar button counts the seconds down from 59 (the `countdown` setting).
@@ -320,7 +424,9 @@ Then:
 With `on_timeout` set to `snooze`, an alarm nobody answers gives up after 10 tries.
 
 <p align="center">
-  <img src="docs/img/alarms-together.png" alt="Three alarms due together on one screen" width="520">
+  <img src="docs/img/popup.png" alt="The popup that appears when an alarm rings" width="300">
+  &nbsp;
+  <img src="docs/img/alarms-together.png" alt="Three alarms due together on one screen" width="400">
 </p>
 
 The popup is drawn on the overlay layer, which sits above full-screen windows. It cannot appear above a
@@ -348,6 +454,7 @@ locked screen (the lock always wins), but the sound still plays and the monitor 
 | `reminder_dim_level` | 0.4 | How strong the click-through dim behind the strip is (0 to 0.8). |
 | `break_minutes` | 5 | Time away from the screen after which reminders start over (1 to 60). |
 | `snooze_minutes` | 5 | Default snooze length for alarms. An alarm can set its own with `--snooze`. |
+| `timer_extra_minutes` | 1 | The **+ N min** button on a timer and on the screen when it ends (1 to 60). |
 | `on_timeout` | `dismiss` | After `ring_seconds`: `dismiss` (missed) or `snooze`. |
 | `grace_minutes` | 10 | A missed alarm still rings if it is at most this late. |
 | `dim_level` | 0.7 | How dark the screen gets behind the popup (0 to 0.95). |
@@ -369,18 +476,24 @@ adds the bar button and the panel.
 **Why is my alarm silent?** Check `hencall settings sound_enabled`, the alarm's own sound switch in
 `hencall list`, and that `hencall doctor` finds an audio player.
 
-**Does it send anything anywhere?** No. See [PRIVACY.md](PRIVACY.md).
+**Does it send anything anywhere?** No. It has no telemetry and makes no connection of its own. The only time
+it reaches GitHub is when you type `hencall update`. See [PRIVACY.md](PRIVACY.md).
+
+**How do I get the newest version?** `hencall update` (see [Update](#update)). It is never done behind your back
+unless you add the weekly timer shown there.
 
 **How do I remove it?** `./uninstall.sh`, or `./uninstall.sh --purge` to delete your alarms too.
 
 ## Files and privacy
 
-HenCall makes no network connections and sends nothing anywhere. To pause reminders it learns only whether
+HenCall sends nothing anywhere and makes no network connection of its own. The one exception is a command you
+type: `hencall update` runs `git` to ask GitHub for the newest version. To pause reminders it learns only whether
 there has been input lately, never which keys or where the pointer is.
 
 | What | Where |
 | --- | --- |
 | Alarms and settings | `~/.config/hencall/alarms.json`, `settings.json` (mode 600) |
+| Timers, the stopwatch, its history and the presets | `~/.config/hencall/clocks.json` (mode 600) |
 | Live state, reminder counts and the control socket | `$XDG_RUNTIME_DIR/hencall/` (in RAM, owner only) |
 | A copy of the reminder counts, to survive a reboot | `~/.local/state/hencall/counts.json` (mode 600) |
 | Program | `~/.local/share/hencall/` |
@@ -391,8 +504,11 @@ there has been input lately, never which keys or where the pointer is.
 
 - A suspended or powered-off PC cannot ring. If it wakes within `grace_minutes` of the alarm, the alarm
   rings late; if not, you get a missed notice. Waking the PC from sleep is not supported.
-- A snooze lives in memory: restarting the service forgets pending snoozes. Deleting an alarm (or timer)
-  while it is snoozed cancels the snooze.
+- An alarm's snooze lives in memory: restarting the service forgets pending snoozes. Deleting an alarm
+  while it is snoozed cancels the snooze. (A timer's **+ 1 min** is a running timer and is saved.)
+- A timer cycle that passes while the PC sleeps is not made up: the next run starts from the moment it wakes.
+- A stopwatch counts wall-clock time, so a suspended PC counts too, and a clock that is set back (NTP, by hand)
+  changes what it shows.
 - Times are the PC's local time; there is no per-alarm time zone.
 - The bar button and panel need the Noctalia shell (tested with 5.6.0, plugin API 43).
 - The alarm screen and reminder strip need a Wayland compositor with layer-shell. On GNOME or X11, alarms and
@@ -401,7 +517,7 @@ there has been input lately, never which keys or where the pointer is.
 ## Development
 
 ```sh
-python3 -m unittest discover -s tests -t .   # 211 tests, no dependencies, a second or two
+python3 -m unittest discover -s tests -t .   # 423 tests, no dependencies, a few seconds (the plugin's Luau is run too if lua5.4 is installed)
 ./install.sh --link                          # run from this checkout
 python3 scripts/gen_sound.py                 # regenerate the bundled sound
 noctalia plugins lint integrations/noctalia/hencall
