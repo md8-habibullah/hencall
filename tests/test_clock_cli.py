@@ -258,9 +258,10 @@ class DoctorTests(ClockCliCase):
     def test_doctor_reports_the_timers_file(self):
         self.ok("timer", "start", "5m")
         with mock.patch.object(cli, "service_sees_display", return_value=True):
-            out = self.ok("doctor")
+            _, out, _ = self.run_cli("doctor")   # its exit status says whether THIS machine has a sound player and so on
         self.assertIn("timers file", out)
         self.assertIn("1 timers, stopwatch idle", out)
+        self.assertNotIn("MISSING timers file", out)
 
     def test_doctor_flags_a_broken_timers_file_without_moving_it(self):
         path = self.engine.clock_store.path
