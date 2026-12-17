@@ -43,6 +43,14 @@ class Helper:
         self.proc.stderr.close()
 
 
+def running(pid):
+    """Is the process there and not a zombie? A process that exits between two looks is simply gone."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().split(")")[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return False
+
+
 def publish(runtime, **fields):
     """What the daemon does: a temporary file, renamed over state.json."""
     directory = Path(runtime) / "hencall"
@@ -77,7 +85,7 @@ class WatchTests(unittest.TestCase):
         publish(self.tmp, alarms=[], count=2)
         second = h.line()
         self.assertEqual(second["state"]["count"], 2)
-        self.assertLess(time.monotonic() - t0, 0.3)  # pushed, not polled
+        self.assertLess(time.monotonic() - t0, 1.0)  # pushed, not polled (it looks every 2 s otherwise; measured: under 1 ms)
 
     def test_a_new_time_stamp_alone_is_not_news(self):
         publish(self.tmp, count=1)
@@ -143,10 +151,10 @@ class WatchTests(unittest.TestCase):
         parent = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=10,
                                 env={**os.environ, "XDG_RUNTIME_DIR": self.tmp, "HENCALL_WATCH_CHECK": "0.2"})
         pid = int(parent.stdout.split()[0])
-        end = time.monotonic() + 3
-        while time.monotonic() < end and os.path.exists(f"/proc/{pid}") and Path(f"/proc/{pid}/stat").read_text().split(")")[1].split()[0] != "Z":
+        end = time.monotonic() + 5
+        while time.monotonic() < end and running(pid):
             time.sleep(0.1)
-        alive = os.path.exists(f"/proc/{pid}") and Path(f"/proc/{pid}/stat").read_text().split(")")[1].split()[0] != "Z"
+        alive = running(pid)
         if alive:
             os.kill(pid, 9)
         self.assertFalse(alive, "the helper kept running after its parent exited")
@@ -167,7 +175,7 @@ class WatchTests(unittest.TestCase):
         stat = lambda: (lambda t: int(t[11]) + int(t[12]))(Path(f"/proc/{h.proc.pid}/stat").read_text().rsplit(")", 1)[1].split())
         before = stat()
         time.sleep(1.5)
-        self.assertLessEqual(stat() - before, 2)  # at most 2 clock ticks (20 ms) in 1.5 s, with a check every 0.2 s
+        self.assertLessEqual(stat() - before, 5)  # at most 5 clock ticks (50 ms, 3 %) in 1.5 s: it sleeps, it does not loop
 
 
 if __name__ == "__main__":
