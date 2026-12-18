@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
 - `./install.sh --check` looks at the system and changes nothing: Linux, normal user, Python, `systemd --user`,
   Wayland, Noctalia and the system packages it would offer.
