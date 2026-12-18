@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- `./install.sh --check` looks at the system and changes nothing: Linux, normal user, Python, `systemd --user`,
+  Wayland, Noctalia and the system packages it would offer.
+- The installer now refuses before it changes anything on a system that is not Linux and when run as root, asks
+  `[Y/n]` before using `sudo` for a missing package, and never replaces a `hencall` or `alarm` command that is not
+  its own (a foreign `alarm` is left alone; a foreign `hencall` stops the install).
+- `./uninstall.sh` also removes the weekly update units if you added them and the live state in the runtime
+  folder, leaves a `hencall` or `alarm` command that is not HenCall's, and tells you about a service you started by hand.
+- Tests run both scripts for real in a throwaway home folder with stand-ins for `systemctl`, `noctalia` and `sudo`.
+- The README is a short front page now; the details moved to `docs/INSTALL.md` and `docs/USAGE.md`.
+
 ## 0.3.0
 
 - Timers, properly: any number at once, with pause, resume, start over, add or take time, a label, and cycles

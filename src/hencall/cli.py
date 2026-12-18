@@ -1013,7 +1013,7 @@ def cmd_doctor(_: argparse.Namespace) -> int:
     front = "the Noctalia plugin" if fx.plugin_alive() else "built in (GTK)" if fx.popups.available() else None
     why = "none: notifications only (run ./install.sh to add what is missing)"
     if front == "built in (GTK)" and not service_sees_display():
-        front, why = None, "the service cannot see your Wayland session (see README, \"Without Noctalia\")"
+        front, why = None, "the service cannot see your Wayland session (see docs/INSTALL.md, \"Without Noctalia\")"
     line(front is not None, "popup and reminder strip", front or why, needed=False)
     if front == "the Noctalia plugin":
         helper = _plugin_helper_running()
